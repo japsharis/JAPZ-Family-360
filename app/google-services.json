@@ -1,0 +1,49 @@
+{
+  "project_info": {
+    "project_number": "409649681307",
+    "firebase_url": "https://japz-family360-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "japz-family360",
+    "storage_bucket": "japz-family360.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:409649681307:android:4cfb9662af8800a9c5873e",
+        "android_client_info": {
+          "package_name": "com.japz.family360.child"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAI8SI08EJGaWfNu754LhyrAkyyckSMFvs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:409649681307:android:45198a81e557f149c5873e",
+        "android_client_info": {
+          "package_name": "com.japz.family360.parent"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAI8SI08EJGaWfNu754LhyrAkyyckSMFvs"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

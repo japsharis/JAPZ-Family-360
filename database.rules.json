@@ -1,0 +1,36 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+    "links": {
+      "$child": {
+        ".read": "auth != null && (auth.uid === $child || (auth.token.email_verified === true && data.val() === auth.uid))",
+        ".write": "auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous'",
+        ".validate": "newData.isString() && newData.val().length >= 20 && newData.val().length <= 128 && newData.val() !== $child"
+      }
+    },
+    "status": {
+      "$child": {
+        ".read": "auth != null && (auth.uid === $child || (auth.token.email_verified === true && root.child('links').child($child).val() === auth.uid))",
+        ".write": "auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous' && (!newData.exists() || root.child('links').child($child).exists())",
+        ".validate": "newData.hasChildren(['minutes','updatedAt'])",
+        "minutes": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1440"
+        },
+        "updatedAt": {
+          ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 60000"
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    },
+    "goals": {
+      "$child": {
+        ".read": "auth != null && (auth.uid === $child || (auth.token.email_verified === true && root.child('links').child($child).val() === auth.uid))",
+        ".write": "auth != null && ((auth.token.email_verified === true && root.child('links').child($child).val() === auth.uid) || (auth.uid === $child && !newData.exists()))",
+        ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1440"
+      }
+    }
+  }
+}
