@@ -85,6 +85,29 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/parent/debug/app-parent-debug.apk dist/JAPZ-Family360-Parent.apk
           cp app/build/outputs/apk/child/debug/app-child-debug.apk dist/JAPZ-Kids360-Child.apk
+      - name: Verify APK installation compatibility
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TOOLS="$ANDROID_HOME/build-tools/35.0.0"
+          for APK in dist/*.apk; do
+            unzip -tq "$APK"
+            "$TOOLS/apksigner" verify --verbose --print-certs "$APK"
+            "$TOOLS/aapt" dump badging "$APK" | grep -E "^package:|^sdkVersion:|^targetSdkVersion:"
+          done
+          if [[ -n "${JAPZ_SIGNING_FILE:-}" ]]; then
+            mkdir -p "$RUNNER_TEMP/previous-apks"
+            gh release download v6 --pattern '*.apk' --dir "$RUNNER_TEMP/previous-apks"
+            for APK in dist/*.apk; do
+              OLD="$RUNNER_TEMP/previous-apks/$(basename "$APK")"
+              BEFORE=$("$TOOLS/apksigner" verify --print-certs "$OLD" | grep 'certificate SHA-256 digest:')
+              AFTER=$("$TOOLS/apksigner" verify --print-certs "$APK" | grep 'certificate SHA-256 digest:')
+              test "$BEFORE" = "$AFTER" || { echo "::error::Signing certificate differs from V6 for $(basename "$APK")"; exit 1; }
+              echo "V6 signing certificate matches: $(basename "$APK")"
+            done
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: JAPZ-Family360-V7-preview
