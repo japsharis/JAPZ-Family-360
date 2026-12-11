@@ -27,7 +27,9 @@ public final class FamilyControlService extends AccessibilityService {
     private final Map<String,String> apps=new HashMap<>();
     private final Map<String,Long> usage=new HashMap<>();
     private long totalMs=0;
-    private long lastCatalog=0;
+    private long lastCatalog=0, lastInventory=0;
+    private String lastInventorySignature="";
+    private boolean inventoryPending=false;
     private static final String CHANNEL="family_control";
     private final Runnable tick=new Runnable(){public void run(){if(!alive)return;try{sync();}catch(Exception ignored){ready=false;}handler.postDelayed(this,3000);}};
     @Override protected void onServiceConnected(){
@@ -54,6 +56,7 @@ public final class FamilyControlService extends AccessibilityService {
         if(!linked||!ready)return;
         long now=SystemClock.elapsedRealtime();
         if(now-lastCatalog>60000||apps.isEmpty()){catalog();lastCatalog=now;}
+        if(online&&permitted()&&parent.equals(getSharedPreferences("family_control",0).getString("inventory_parent",""))&&(lastInventory==0||now-lastInventory>=60000)){lastInventory=now;sendInventory();}
         boolean measured=measure();
         applyDevice();
         if(measured)enforce(foreground);
@@ -70,7 +73,7 @@ public final class FamilyControlService extends AccessibilityService {
         }public void onCancelled(DatabaseError e){if(linkListener==this){linked=false;detachPolicy();}}};linkRef.addValueEventListener(linkListener);
     }
     void detachPolicy(){if(policyRef!=null&&policyListener!=null)policyRef.removeEventListener(policyListener);policyRef=null;policyListener=null;policy=null;ready=false;lastBrightness=null;lastVolume=null;}
-    void detach(){if(linkRef!=null&&linkListener!=null)linkRef.removeEventListener(linkListener);linkRef=null;linkListener=null;detachPolicy();linked=false;child="";parent="";lastReport=0;apps.clear();lastCatalog=0;}
+    void detach(){if(linkRef!=null&&linkListener!=null)linkRef.removeEventListener(linkListener);linkRef=null;linkListener=null;detachPolicy();linked=false;child="";parent="";lastReport=0;apps.clear();lastCatalog=0;lastInventory=0;lastInventorySignature="";inventoryPending=false;}
     void catalog(){apps.clear();apps.putAll(eligibleApps(this));}
     static Map<String,String> eligibleApps(Context context){
         PackageManager pm=context.getPackageManager();Map<String,String> result=new HashMap<>();Set<String> excluded=new HashSet<>();
@@ -80,8 +83,28 @@ public final class FamilyControlService extends AccessibilityService {
             if(r.activityInfo==null)continue;ApplicationInfo a=r.activityInfo.applicationInfo;String pkg=a.packageName;
             if(excluded.contains(pkg)||(a.flags&(ApplicationInfo.FLAG_SYSTEM|ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))!=0||!pkg.matches("[A-Za-z0-9_.]+")||pkg.length()>180)continue;
             if(pkg.toLowerCase(Locale.ROOT).matches(".*(emergency|dialer|telecom|contacts|permissioncontroller|medical|health|sos).*"))continue;
-            String name=r.loadLabel(pm).toString();result.put(pkg,name.substring(0,Math.min(100,name.length())));if(result.size()>=120)break;
+            String name=r.loadLabel(pm).toString();result.put(pkg,name.substring(0,Math.min(100,name.length())));if(result.size()>=600)break;
         }return result;
+    }
+    void sendInventory(){
+        if(inventoryPending)return;
+        final String id=child,p=parent;final Set<String> eligiblePackages=new HashSet<>(apps.keySet());inventoryPending=true;
+        new Thread(()->{try{PackageManager pm=getPackageManager();
+        ArrayList<ApplicationInfo> all=new ArrayList<>(pm.getInstalledApplications(0));
+        all.sort((a,b)->a.packageName.compareTo(b.packageName));
+        StringBuilder sig=new StringBuilder();Map<String,Object> entries=new LinkedHashMap<>();int count=0;
+        for(ApplicationInfo ai:all){
+            String pkg=ai.packageName;if(pkg==null||!pkg.matches("[A-Za-z0-9_.]+")||pkg.length()>180)continue;
+            if(count++>=1000)break;
+            boolean eligible=eligiblePackages.contains(pkg);String name=pm.getApplicationLabel(ai).toString();name=name.substring(0,Math.min(100,name.length()));
+            long lastUpdate=0;try{lastUpdate=pm.getPackageInfo(pkg,0).lastUpdateTime;}catch(Exception ignored){}
+            sig.append(pkg).append('|').append(name).append('|').append(eligible).append('|').append(lastUpdate).append(';');
+            Map<String,Object> row=new HashMap<>();row.put("name",name);row.put("controllable",eligible);row.put("system",(ai.flags&ApplicationInfo.FLAG_SYSTEM)!=0);
+            try{android.graphics.drawable.Drawable d=pm.getApplicationIcon(ai);android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(32,32,android.graphics.Bitmap.Config.ARGB_8888);d.setBounds(0,0,32,32);d.draw(new android.graphics.Canvas(bitmap));java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);String icon=android.util.Base64.encodeToString(out.toByteArray(),android.util.Base64.NO_WRAP);if(icon.length()<=8192)row.put("icon",icon);bitmap.recycle();}catch(Exception ignored){}
+            entries.put(pkg.replace('.','~'),row);
+        }
+        String signature=sig.toString();Map<String,Object> payload=new HashMap<>();payload.put("apps",entries);payload.put("updatedAt",ServerValue.TIMESTAMP);
+        handler.post(()->{if(!id.equals(child)||!p.equals(parent))return;if(signature.equals(lastInventorySignature)||!permitted()||!p.equals(getSharedPreferences("family_control",0).getString("inventory_parent",""))){inventoryPending=false;return;}FirebaseDatabase.getInstance().getReference("installedApps").child(id).child(p).setValue(payload).addOnCompleteListener(t->{if(id.equals(child)&&p.equals(parent)){inventoryPending=false;if(t.isSuccessful())lastInventorySignature=signature;}});});}catch(Exception e){handler.post(()->{if(id.equals(child)&&p.equals(parent))inventoryPending=false;});}},"installed-app-catalog").start();
     }
     boolean measure(){
         AppOpsManager ops=getSystemService(AppOpsManager.class);if(ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,android.os.Process.myUid(),getPackageName())!=AppOpsManager.MODE_ALLOWED){usage.clear();totalMs=0;return false;}

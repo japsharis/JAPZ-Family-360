@@ -22,6 +22,7 @@ public class MainActivity extends Activity {
     private final int gold=0xffe4bd65, white=0xfffaf7ef, dark=0xff111111;
     private LinearLayout body, root;
     private int parentTab=0, childTab=0;
+    private boolean setupDeferred=false;
     private String parentToken="", pendingParentToken="";
     private DatabaseReference parentInviteRef;
     private ValueEventListener parentInviteListener;
@@ -71,7 +72,7 @@ public class MainActivity extends Activity {
         }
     }
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);readInvite(intent);if(active)render();}
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==91&&updater!=null)updater.resumeInstall();if(request==73&&result==RESULT_OK)startFirewall();}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==91&&updater!=null)updater.resumeInstall();if(request==73){if(result==RESULT_OK)startFirewall();else getSharedPreferences("family_control",0).edit().remove("vpn_parent").apply();if(active)render();}}
     boolean updateScreenActive(){return active&&!isFinishing()&&!isDestroyed();}
     int dp(int n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
     void shell(String subtitle){
@@ -79,11 +80,13 @@ public class MainActivity extends Activity {
         body=new LinearLayout(this); body.setOrientation(1);
         body.setPadding(dp(20),dp(48),dp(20),dp(36));
         scroll.addView(body); root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(dark);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
-        label("J A P Z   /   F A M I L Y   •   "+BuildConfig.VERSION_NAME,12,gold);
+        LinearLayout brand=new LinearLayout(this);brand.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView mark=new ImageView(this);mark.setImageResource(R.drawable.japz_mark);mark.setContentDescription("JAPZ family shield");brand.addView(mark,new LinearLayout.LayoutParams(dp(52),dp(52)));
+        TextView brandText=new TextView(this);brandText.setText("J A P Z  /  F A M I L Y\n"+BuildConfig.VERSION_NAME);brandText.setTextSize(12);brandText.setTextColor(gold);brandText.setPadding(dp(12),0,0,0);brand.addView(brandText);body.addView(brand);
         TextView h=label(BuildConfig.IS_PARENT?"Family 360":"Kids 360",34,white);h.setTypeface(null,Typeface.BOLD);
         label(subtitle,16,white);
         status=label("",14,gold);
-        TextView updates=label("Check for updates",13,gold);updates.setContentDescription("Check for application updates");updates.setOnClickListener(v->checkForUpdate(true));
+        if(BuildConfig.IS_PARENT){TextView updates=label("Check for updates",13,gold);updates.setContentDescription("Check for application updates");updates.setOnClickListener(v->checkForUpdate(true));}
     }
     TextView label(String s,int size,int color){
         TextView t=new TextView(this); t.setText(s); t.setTextSize(size);t.setTextColor(color);
@@ -258,7 +261,8 @@ public class MainActivity extends Activity {
             LinearLayout p=panel();cardText(p,"Today's screen time",15,0xffbbbbbb,false);ring[0]=new Ring();p.addView(ring[0],new LinearLayout.LayoutParams(-1,dp(190)));
             stamp[0]=cardText(p,"Connect a child to view reports",13,0xffbbbbbb,false);stamp[0].setGravity(Gravity.CENTER);
             summary[0]=cardText(p,"Daily goal not set",14,gold,false);summary[0].setGravity(Gravity.CENTER);
-            sectionCard("App restrictions","Block selected nonessential apps on a device with Family Controls enabled.","Manage apps",()->controlApps(u,selected[0]));
+            sectionCard("Installed apps","See installed apps, usage, and eligible app restrictions.","Manage apps",()->installedApps(u,selected[0]));
+            sectionCard("Child protection PIN","Set or change the PIN for unlinking inside the child app.","Manage PIN",()->parentPin(u,selected[0]));
             sectionCard("Overall time limit","Set a daily limit in minutes for controllable apps.","Set time limit",()->controlNumber(u,selected[0],"total", "Overall daily limit",1440,-1, "Minutes; -1 = unlimited"));
             sectionCard("Device controls","Adjust brightness, media volume or lock the screen once.","Open controls",()->deviceControls(u,selected[0]));
             sectionCard("Control status","Check whether the child enabled the required permissions.","View status",()->controlStatus(u,selected[0]));
@@ -268,7 +272,7 @@ public class MainActivity extends Activity {
             LinearLayout p=panel();cardText(p,"Latest screen-time report",14,gold,true);metric[0]=cardText(p,"No shared report",30,white,true);
             stamp[0]=cardText(p,"",13,0xffbbbbbb,false);
             button("Daily history • last 7 days",()->showHistory(u,selected[0]));
-            button("Individual app usage",()->appCategories(u,selected[0],-1));
+            button("Installed apps and usage",()->installedApps(u,selected[0]));
             label("Reports are shared explicitly by the child. Dates follow the child device's local day.",13,0xffaaaaaa);
         }else if(parentTab==2){
             sectionCard("Assigned task","Send one task or homework reminder and review the child's completion request.","Manage task",()->taskPanel(u,selected[0]));
@@ -280,6 +284,7 @@ public class MainActivity extends Activity {
         }else{
             button("Family management",()->familyDialog(u,connect,pairing));button("＋ Add child",pairing);
             button("Share parent pairing link",()->createParentLink(u,connect));
+            button("Set / change child protection PIN",()->parentPin(u,selected[0]));
             button("My account",()->new AlertDialog.Builder(this).setTitle("My account").setMessage("Verified email: "+u.getEmail()+"\nVersion: "+BuildConfig.VERSION_NAME).setPositiveButton("Close",null).show());
             button("Share app",()->{Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_TEXT,"JAPZ Family 360: https://github.com/japsharis/JAPZ-Family-360/releases");startActivity(Intent.createChooser(i,"Share JAPZ Family 360"));});
             button("Check for updates",()->checkForUpdate(true));button("Sign out",()->{auth.signOut();render();});
@@ -355,7 +360,7 @@ public class MainActivity extends Activity {
         }).show();
     }
     void clearExtras(Map<String,Object> changes,String id,String parent){
-        if(uidOk(parent))for(String key:new String[]{"sharedApps","dailyHistory","taskFlow","controls","controlReports"})changes.put(key+"/"+id+"/"+parent,null);
+        if(uidOk(parent))for(String key:new String[]{"sharedApps","dailyHistory","taskFlow","controls","controlReports","installedApps","parentPins"})changes.put(key+"/"+id+"/"+parent,null);
     }
     EditText dialogField(String hint,boolean number){
         EditText e=new EditText(this);e.setHint(hint);e.setTextColor(white);e.setHintTextColor(0xffaaaaaa);e.setPadding(dp(20),dp(12),dp(20),dp(12));e.setSingleLine(true);
@@ -444,7 +449,7 @@ public class MainActivity extends Activity {
             if(checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)!=android.content.pm.PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{android.Manifest.permission.ACCESS_COARSE_LOCATION,android.Manifest.permission.ACCESS_FINE_LOCATION},41);}else sendLocation();
         }).show();
     }
-    @Override public void onRequestPermissionsResult(int req,String[] perms,int[] results){super.onRequestPermissionsResult(req,perms,results);if(req==41&&active){if(checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED)sendLocation();else msg("Location permission not granted.");}}
+    @Override public void onRequestPermissionsResult(int req,String[] perms,int[] results){super.onRequestPermissionsResult(req,perms,results);if(req==72&&active){render();return;}if(req==41&&active){if(checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED)sendLocation();else msg("Location permission not granted.");}}
     @SuppressWarnings("MissingPermission") void sendLocation(){
         FirebaseUser u=auth.getCurrentUser();String parent=locationParent;
         if(locationBusy||!active||u==null||!parent.equals(childParent)||!uidOk(parent))return;
@@ -468,34 +473,75 @@ public class MainActivity extends Activity {
         for(int i=0;i<2;i++){final int n=i;TextView t=new TextView(this);t.setText(tabs[i]);t.setTextSize(16);t.setGravity(Gravity.CENTER);t.setTextColor(i==childTab?gold:white);nav.addView(t,new LinearLayout.LayoutParams(0,-1,1));t.setOnClickListener(v->{childTab=n;render();});}
     }
     void child(FirebaseUser u){
-        shell(childTab==0?"My tasks":"Settings");
+        shell(childTab==0?"My tasks":"Settings");body.setPadding(dp(18),dp(24),dp(18),dp(24));
         childNavigation();String id=u.getUid();childParent="";
-        TextView connected=label("Checking family connection…",14,gold);
-        watch(db.child("links").child(id),data->{String p=data.getValue(String.class);childParent=p==null?"":p;connected.setText(uidOk(childParent)?"Family connected":"Not paired");if(!pendingParentToken.isEmpty()&&!uidOk(childParent)){String token=pendingParentToken;pendingParentToken="";acceptParentLink(u,token);}},()->{childParent="";connected.setText("Connection unavailable");});
+        TextView connected=label("Checking family connection…",14,gold);final int header=body.getChildCount();
+        final String[] shown={null};
+        watch(db.child("links").child(id),data->{
+            String p=data.getValue(String.class);childParent=p==null?"":p;connected.setText(uidOk(childParent)?"Family connected":"Not paired");
+            if(!childParent.equals(shown[0])){shown[0]=childParent;while(body.getChildCount()>header)body.removeViewAt(header);childContent(u);}
+            if(!pendingParentToken.isEmpty()&&!uidOk(childParent)){String token=pendingParentToken;pendingParentToken="";acceptParentLink(u,token);}
+        },()->{childParent="";connected.setText("Connection unavailable");if(shown[0]==null){while(body.getChildCount()>header)body.removeViewAt(header);button("Retry connection",()->render());}});
+    }
+    void childContent(FirebaseUser u){
+        String id=u.getUid();
+        if(!uidOk(childParent)){
+            label("Connect with your parent to get started.",16,white);
+            TextView invite=label("Pairing code",16,gold);
+            button("Generate 6-digit code",()->createChildInvite(u,invite));
+            if(!childCode.isEmpty()&&u.getUid().equals(childCodeOwner)&&System.currentTimeMillis()<childCodeExpiry)showChildInvite(u,invite);
+            button("Paste invitation link",()->{EditText e=dialogField("Paste link from your parent",false);new AlertDialog.Builder(this).setTitle("Join family").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,i)->{String v=val(e);String token=null;try{token=v.matches("[a-f0-9]{32}")?v:android.net.Uri.parse(v).getQueryParameter("token");}catch(Exception ignored){}if(token==null||!token.matches("[a-f0-9]{32}")){msg("Invalid invitation link.");return;}acceptParentLink(u,token);}).show();});
+            button("Check for updates",()->checkForUpdate(true));return;
+        }
+        if(!setupDeferred&&!setupComplete()){setupWizard();return;}
         if(childTab==0){
             sectionCard("My tasks","View activities assigned by your parent and send completion for review.","Open tasks",()->childTask(id));
             sectionCard("My family plan","View family schedules and rewards.","Open plan",()->childPlan(id));
-            label("To connect a parent or manage permissions, open Settings.",14,0xffaaaaaa);
         }else{
-            TextView invite=label("Pair with a parent",16,gold);
-            button("Generate 6-digit code",()->{if(uidOk(childParent)){msg("Already paired. Unlink first.");return;}createChildInvite(u,invite);});
-            if(!childCode.isEmpty()&&u.getUid().equals(childCodeOwner)&&System.currentTimeMillis()<childCodeExpiry)showChildInvite(u,invite);
-            button("Paste invitation link",()->{EditText e=dialogField("Paste link from your parent",false);new AlertDialog.Builder(this).setTitle("Join family").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,i)->{String v=val(e);String token=v.matches("[a-f0-9]{32}")?v:android.net.Uri.parse(v).getQueryParameter("token");if(token==null||!token.matches("[a-f0-9]{32}")){msg("Invalid invitation link.");return;}acceptParentLink(u,token);}).show();});
-            button("Set parent PIN",()->{if(PinStore.exists(this))withLocalPin(()->setupPin(null));else setupPin(null);});
-            button("Enable family controls",()->{
-                if(!uidOk(childParent)){msg("Pair first.");return;}
-                if(!PinStore.exists(this)){setupPin(()->enableControls());return;}withLocalPin(()->enableControls());
-            });
-            button("Usage access permission",()->startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
-            button("Brightness permission",()->startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,android.net.Uri.parse("package:"+getPackageName()))));
-            button("Notification permission",()->{if(android.os.Build.VERSION.SDK_INT>=33)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},72);else startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName()));});
-            button("Enable app internet filter",()->{if(!uidOk(childParent)){msg("Pair first.");return;}if(!PinStore.exists(this))setupPin(()->enableFirewall());else withLocalPin(()->enableFirewall());});
-            button("Stop app internet filter",()->stopFirewall());
-            button("Stop family controls",()->{getSharedPreferences("family_control",0).edit().remove("parent").apply();msg("Controls stopped. You can disable Family Controls in Android Accessibility settings.");});
-            button("Unlink and erase family data",()->withLocalPin(()->unlinkChild(u)));
+            sectionCard("Permissions",setupComplete()?"Setup complete. Manage or review permissions.":"Setup incomplete or permissions changed.","Review setup",()->{setupDeferred=false;render();});
+            if(setupComplete())button("Review permission setup",()->{getSharedPreferences("family_setup",0).edit().remove("complete").apply();setupDeferred=false;render();});
+            button("Stop family controls",()->{setupDeferred=true;getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").remove("inventory_parent").apply();getSharedPreferences("family_setup",0).edit().remove("complete").apply();stopService(firewallIntent());render();msg("Controls stopped. Android settings remain available.");});
+            button("Unlink and erase family data",()->withParentPin(u,()->unlinkChild(u)));
             button("Check for updates",()->checkForUpdate(true));
-            label("The PIN protects unlinking in this app, not Android's uninstall button. Android settings and emergency access remain available.",13,0xffaaaaaa);
+            label("Your parent manages the in-app unlink PIN. You can stop controls and change Android permissions. Android's uninstall controls are not PIN-protected.",13,0xffaaaaaa);
         }
+    }
+    boolean hasUsageAccess(){try{return getSystemService(AppOpsManager.class).checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,android.os.Process.myUid(),getPackageName())==AppOpsManager.MODE_ALLOWED;}catch(Exception e){return false;}}
+    boolean hasAccessibility(){
+        android.view.accessibility.AccessibilityManager mgr=getSystemService(android.view.accessibility.AccessibilityManager.class);
+        if(mgr==null)return false;
+        for(android.accessibilityservice.AccessibilityServiceInfo info:mgr.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)){
+            android.content.pm.ServiceInfo si=info.getResolveInfo().serviceInfo;if(si!=null&&getPackageName().equals(si.packageName)&&si.name.endsWith(".FamilyControlService"))return true;
+        }return false;
+    }
+    boolean setupComplete(){
+        android.content.SharedPreferences p=getSharedPreferences("family_control",0);
+        return uidOk(childParent)&&childParent.equals(getSharedPreferences("family_setup",0).getString("complete",""))&&childParent.equals(p.getString("parent",""))&&hasUsageAccess()&&hasAccessibility()&&getSystemService(NotificationManager.class).areNotificationsEnabled();
+    }
+    void setupWizard(){
+        android.content.SharedPreferences p=getSharedPreferences("family_control",0);
+        label("Family setup",26,gold);
+        if(!childParent.equals(p.getString("inventory_parent",""))){
+            label("Step 1 of 5 • Family permissions",15,gold);
+            label("With your parent, review the setup. Your linked parent can see installed app names and icons, eligible app usage, and apply limits. No messages or screen contents are read. Settings, calls and emergency access remain available. You can stop controls.",15,white);
+            button("Agree and continue",()->{p.edit().putString("inventory_parent",childParent).apply();render();});
+        }else if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){
+            label("Step 2 of 5 • Notifications",16,gold);label("Keep the Family Controls notification visible.",15,white);
+            button("Enable notifications",()->{if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},72);else startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName()));});
+        }else if(!hasUsageAccess()){
+            label("Step 3 of 5 • Usage access",16,gold);label("Allow Kids 360 to measure app usage and daily limits.",15,white);
+            button("Open usage access",()->startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
+        }else if(!hasAccessibility()||!childParent.equals(p.getString("parent",""))){
+            label("Step 4 of 5 • Family controls",16,gold);label("Enable the visible JAPZ Family Controls service. It uses app package names, not screen content.",15,white);
+            button("Enable family controls",()->{p.edit().putString("parent",childParent).apply();if(hasAccessibility())render();else enableControls();});
+        }else {
+            label("Step 5 of 5 • Optional controls",16,gold);
+            label("Brightness and per-app internet filtering require additional Android approval. You may skip either option.",15,white);
+            if(!Settings.System.canWrite(this))button("Allow brightness control",()->startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,android.net.Uri.parse("package:"+getPackageName()))));
+            if(!childParent.equals(p.getString("vpn_parent",""))||android.net.VpnService.prepare(this)!=null)button("Enable app internet filter",()->enableFirewall());
+            button("Finish setup",()->{getSharedPreferences("family_setup",0).edit().putString("complete",childParent).apply();setupDeferred=false;childTab=0;render();});
+        }
+        button("Set up later",()->{setupDeferred=true;render();});
     }
     void enableFirewall(){
         if(BuildConfig.IS_PARENT||!uidOk(childParent)){msg("Pair first.");return;}
@@ -518,20 +564,32 @@ public class MainActivity extends Activity {
             startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
         }).show();
     }
-    void setupPin(Runnable next){
-        EditText e=dialogField("New 6-digit parent PIN",true);e.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        new AlertDialog.Builder(this).setTitle("Parent setup PIN").setMessage("Parent: choose a six-digit PIN privately. It protects the unlink action inside the child app.").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,i)->{String p=val(e);if(!p.matches("[0-9]{6}")){msg("Enter exactly six digits.");return;}try{PinStore.set(this,p);msg("PIN saved.");if(next!=null)next.run();}catch(Exception ex){msg("Could not save PIN.");}}).show();
+    void parentPin(FirebaseUser u,String id){
+        if(!uidOk(id)){msg("Connect a child first.");return;}
+        EditText e=dialogField("New 6-digit PIN",true);e.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        new AlertDialog.Builder(this).setTitle("Set child protection PIN").setMessage("Choose a private six-digit PIN to authorize in-app unlinking. You can change it here. This does not lock Android settings or uninstall.").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,i)->{
+            String value=val(e);if(!value.matches("[0-9]{6}")){msg("Enter exactly six digits.");return;}
+            new Thread(()->{try{Map<String,Object> verifier=PinStore.create(value);db.child("parentPins").child(id).child(u.getUid()).setValue(verifier).addOnSuccessListener(x->msg("Child protection PIN saved.")).addOnFailureListener(this::error);}catch(Exception ex){runOnUiThread(()->msg("Could not save PIN."));}},"pin-create").start();
+        }).show();
     }
-    void withLocalPin(Runnable next){
-        if(!PinStore.exists(this)){setupPin(next);return;}
-        EditText e=dialogField("Parent PIN",true);e.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
-        new AlertDialog.Builder(this).setTitle("Parent verification").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Confirm",(d,i)->{if(PinStore.check(this,val(e)))next.run();else msg("Incorrect PIN or temporary retry limit. Try again later.");}).show();
+    void withParentPin(FirebaseUser u,Runnable next){
+        if(!uidOk(childParent)){msg("No linked parent.");return;}String p=childParent;
+        db.child("parentPins").child(u.getUid()).child(p).get().addOnSuccessListener(data->{
+            if(!active||!p.equals(childParent))return;
+            if(!data.exists()){new AlertDialog.Builder(this).setTitle("No parent PIN configured").setMessage("Your parent can set an unlink PIN from Family 360. You can disconnect now if needed.").setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,i)->next.run()).show();return;}
+            String salt=data.child("salt").getValue(String.class),hash=data.child("hash").getValue(String.class);
+            EditText e=dialogField("Parent PIN",true);e.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+            new AlertDialog.Builder(this).setTitle("Parent verification").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Confirm",(d,i)->{
+                String value=val(e);
+                new Thread(()->{boolean ok=PinStore.verify(this,value,salt,hash,p);runOnUiThread(()->{if(!active||!p.equals(childParent))return;if(ok)next.run();else msg("Incorrect PIN or temporary retry limit.");});},"pin-verify").start();
+            }).show();
+        }).addOnFailureListener(x->msg("Cannot verify PIN. You can still stop controls from Settings."));
     }
     void unlinkChild(FirebaseUser u){
         if(!uidOk(childParent)){msg("No linked parent.");return;}
         String p=childParent,id=u.getUid();
         new AlertDialog.Builder(this).setTitle("Disconnect family?").setMessage("Stop controls and erase shared family data.").setNegativeButton("Cancel",null).setPositiveButton("Disconnect",(d,i)->{
-            getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").apply();stopService(firewallIntent());Map<String,Object> m=new HashMap<>();m.put("links/"+id,null);m.put("status/"+id,null);m.put("goals/"+id,null);m.put("familyPlans/"+id+"/"+p,null);m.put("familyLocations/"+id+"/"+p,null);clearExtras(m,id,p);
+            getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").remove("inventory_parent").apply();getSharedPreferences("family_setup",0).edit().clear().apply();setupDeferred=false;stopService(firewallIntent());Map<String,Object> m=new HashMap<>();m.put("links/"+id,null);m.put("status/"+id,null);m.put("goals/"+id,null);m.put("familyPlans/"+id+"/"+p,null);m.put("familyLocations/"+id+"/"+p,null);clearExtras(m,id,p);
             db.updateChildren(m).addOnSuccessListener(x->{childParent="";render();msg("Family disconnected.");}).addOnFailureListener(this::error);
         }).show();
     }
@@ -590,14 +648,51 @@ public class MainActivity extends Activity {
             }).setNegativeButton("Close",null).show();
         }).addOnFailureListener(this::error);
     }
-    void controlApps(FirebaseUser u,String id){
+    void controlApps(FirebaseUser u,String id){installedApps(u,id);}
+    void installedApps(FirebaseUser u,String id){
         if(!uidOk(id)){msg("Connect a child first.");return;}
-        db.child("controlReports").child(id).child(u.getUid()).child("apps").get().addOnSuccessListener(data->{if(!active)return;ArrayList<String> packages=new ArrayList<>(),labels=new ArrayList<>();
-            for(DataSnapshot item:data.getChildren()){String pkg=item.getKey(),name=item.child("name").getValue(String.class);Long minutes=item.child("minutes").getValue(Long.class);if(pkg!=null&&name!=null){packages.add(pkg.replace('~','.'));labels.add(name+" • "+(minutes==null?0:minutes)+" min");}}
-            if(packages.isEmpty()){msg("Enable child controls and usage access first.");return;}
-            new AlertDialog.Builder(this).setTitle("Select app").setItems(labels.toArray(new String[0]),(d,i)->{String key=packages.get(i).replace('.','~');DatabaseReference ref=controls(u,id).child("apps").child(key);ref.get().addOnSuccessListener(x->{if(!active)return;EditText e=dialogField("Daily minutes; -1 unlimited",false);e.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_SIGNED);Long old=x.child("limit").getValue(Long.class);e.setText(old==null?"-1":old.toString());boolean blocked=Boolean.TRUE.equals(x.child("blocked").getValue(Boolean.class));
-                new AlertDialog.Builder(this).setTitle(labels.get(i)).setMessage(blocked?"Currently blocked":"Currently allowed").setView(e).setNegativeButton("Close",null).setNeutralButton(blocked?"Unblock":"Block",(q,k)->ref.child("blocked").setValue(!blocked).addOnSuccessListener(y->msg("App policy saved.")).addOnFailureListener(this::error)).setPositiveButton("Set limit",(q,k)->{try{int n=Integer.parseInt(val(e));if(n<-1||n>1440)throw new Exception();ref.child("limit").setValue(n).addOnSuccessListener(y->msg("App limit saved.")).addOnFailureListener(this::error);}catch(Exception ex){msg("Enter -1 to 1440.");}}).show();
-            }).addOnFailureListener(this::error);}).setNegativeButton("Close",null).show();
+        DatabaseReference base=db.child("installedApps").child(id).child(u.getUid());
+        base.get().addOnSuccessListener(catalog->db.child("controlReports").child(id).child(u.getUid()).get().addOnSuccessListener(report->controls(u,id).get().addOnSuccessListener(policy->{
+            if(!active)return;
+            DataSnapshot items=catalog.child("apps");boolean legacy=!items.exists();if(legacy)items=report.child("apps");
+            ArrayList<String> keys=new ArrayList<>();HashMap<String,DataSnapshot> appData=new HashMap<>();for(DataSnapshot item:items.getChildren())if(item.getKey()!=null&&item.child("name").exists()){keys.add(item.getKey());appData.put(item.getKey(),item);}
+            if(keys.isEmpty()){msg("No inventory yet. Complete permission setup on the child app.");return;}
+            keys.sort((x,y)->String.valueOf(appData.get(x).child("name").getValue()).compareToIgnoreCase(String.valueOf(appData.get(y).child("name").getValue())));
+            LinearLayout layout=new LinearLayout(this);layout.setOrientation(1);layout.setPadding(dp(14),dp(8),dp(14),dp(8));
+            TextView info=new TextView(this);Long stamp=catalog.child("updatedAt").getValue(Long.class);info.setText(keys.size()+" apps • "+(legacy?"Limited V7 report":stamp==null?"Inventory available":"Last sync "+new Date(stamp)));layout.addView(info);
+            EditText search=dialogField("Search apps or package name",false);layout.addView(search);
+            Spinner filter=new Spinner(this);filter.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"All installed apps","Controllable","Blocked","Protected / read-only"}));layout.addView(filter);
+            ListView list=new ListView(this);layout.addView(list,new LinearLayout.LayoutParams(-1,dp(355)));
+            final boolean oldReport=legacy;ArrayList<String> shown=new ArrayList<>();
+            android.widget.BaseAdapter adapter=new android.widget.BaseAdapter(){
+                public int getCount(){return shown.size();}public Object getItem(int i){return shown.get(i);}public long getItemId(int i){return i;}
+                public View getView(int pos,View old,android.view.ViewGroup parent){
+                    String key=shown.get(pos);DataSnapshot item=appData.get(key);boolean allowed=oldReport||Boolean.TRUE.equals(item.child("controllable").getValue(Boolean.class));
+                    LinearLayout row=new LinearLayout(MainActivity.this);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(0,dp(9),0,dp(9));
+                    ImageView icon=new ImageView(MainActivity.this);icon.setImageResource(R.drawable.japz_mark);String raw=item.child("icon").getValue(String.class);
+                    if(raw!=null&&raw.length()<=8192)try{byte[] bytes=android.util.Base64.decode(raw,android.util.Base64.DEFAULT);android.graphics.BitmapFactory.Options opt=new android.graphics.BitmapFactory.Options();opt.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,opt);if(opt.outWidth>0&&opt.outHeight>0&&opt.outWidth<=64&&opt.outHeight<=64){opt.inJustDecodeBounds=false;icon.setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,opt));}}catch(Exception ignored){}
+                    row.addView(icon,new LinearLayout.LayoutParams(dp(38),dp(38)));LinearLayout texts=new LinearLayout(MainActivity.this);texts.setOrientation(1);texts.setPadding(dp(10),0,0,0);
+                    TextView name=new TextView(MainActivity.this);name.setText(item.child("name").getValue(String.class));name.setTextColor(white);name.setTextSize(16);texts.addView(name);
+                    Long m=report.child("apps").child(key).child("minutes").getValue(Long.class);boolean blocked=Boolean.TRUE.equals(policy.child("apps").child(key).child("blocked").getValue(Boolean.class));boolean net=Boolean.TRUE.equals(policy.child("internet").child(key).getValue(Boolean.class));Long limit=policy.child("apps").child(key).child("limit").getValue(Long.class);
+                    TextView detail=new TextView(MainActivity.this);detail.setTextColor(gold);detail.setText(!allowed?"Protected / read-only":(m==null?"Usage unavailable":duration(m))+" • "+(blocked?"Blocked":"Allowed")+(net?" • Internet blocked":"")+(limit!=null&&limit>=0?" • Limit "+limit+"m":""));texts.addView(detail);
+                    row.addView(texts,new LinearLayout.LayoutParams(0,-2,1));return row;
+                }
+            };
+            list.setAdapter(adapter);
+            Runnable refresh=()->{shown.clear();String q=val(search).toLowerCase(Locale.ROOT);int mode=filter.getSelectedItemPosition();for(String k:keys){DataSnapshot item=appData.get(k);boolean eligible=oldReport||Boolean.TRUE.equals(item.child("controllable").getValue(Boolean.class));boolean blocked=Boolean.TRUE.equals(policy.child("apps").child(k).child("blocked").getValue(Boolean.class));String n=String.valueOf(item.child("name").getValue());if((n+" "+k.replace('~','.')).toLowerCase(Locale.ROOT).contains(q)&&(mode==0||mode==1&&eligible||mode==2&&eligible&&blocked||mode==3&&!eligible))shown.add(k);}adapter.notifyDataSetChanged();};
+            search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence t,int st,int c,int a){}public void onTextChanged(CharSequence t,int st,int before,int count){refresh.run();}public void afterTextChanged(android.text.Editable e){}});
+            filter.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(android.widget.AdapterView<?> p,View v,int i,long l){refresh.run();}public void onNothingSelected(android.widget.AdapterView<?> p){}});
+            list.setOnItemClickListener((par,v,pos,rowId)->{String key=shown.get(pos);DataSnapshot item=appData.get(key);String name=item.child("name").getValue(String.class);boolean eligible=oldReport||Boolean.TRUE.equals(item.child("controllable").getValue(Boolean.class));if(!eligible){new AlertDialog.Builder(this).setTitle(name).setMessage(key.replace('~','.')+"\nProtected application. Blocking and time restrictions are unavailable.").setPositiveButton("Close",null).show();return;}appPolicyDialog(u,id,key,name);});
+            refresh.run();new AlertDialog.Builder(this).setTitle("Installed apps").setView(layout).setNegativeButton("Close",null).setPositiveButton("Refresh",(d,i)->installedApps(u,id)).show();
+        }).addOnFailureListener(this::error)).addOnFailureListener(this::error)).addOnFailureListener(this::error);
+    }
+    void appPolicyDialog(FirebaseUser u,String id,String key,String name){
+        DatabaseReference ref=controls(u,id);ref.get().addOnSuccessListener(x->{if(!active)return;
+            LinearLayout layout=new LinearLayout(this);layout.setOrientation(1);layout.setPadding(dp(18),dp(10),dp(18),dp(10));
+            Switch block=new Switch(this);block.setText("Block app");block.setChecked(Boolean.TRUE.equals(x.child("apps").child(key).child("blocked").getValue(Boolean.class)));layout.addView(block);
+            Switch internet=new Switch(this);internet.setText("Block internet (requires child VPN)");internet.setChecked(Boolean.TRUE.equals(x.child("internet").child(key).getValue(Boolean.class)));layout.addView(internet);
+            EditText limit=dialogField("Daily minutes; -1 unlimited",false);limit.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_SIGNED);Long old=x.child("apps").child(key).child("limit").getValue(Long.class);limit.setText(old==null?"-1":old.toString());layout.addView(limit);
+            new AlertDialog.Builder(this).setTitle(name).setMessage(key.replace('~','.')).setView(layout).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,i)->{try{int n=Integer.parseInt(val(limit));if(n<-1||n>1440)throw new Exception();Map<String,Object> m=new HashMap<>();m.put("apps/"+key+"/blocked",block.isChecked());m.put("apps/"+key+"/limit",n);m.put("internet/"+key,internet.isChecked()?true:null);ref.updateChildren(m).addOnSuccessListener(y->msg("App policy saved. Child permissions required.")).addOnFailureListener(this::error);}catch(Exception ex){msg("Enter -1 to 1440 minutes.");}}).show();
         }).addOnFailureListener(this::error);
     }
     void shareNow(String id,boolean manual){

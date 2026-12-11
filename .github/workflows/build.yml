@@ -110,7 +110,7 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: JAPZ-Family360-V7-preview
+          name: JAPZ-Family360-V8-preview
           path: dist/*.apk
       - name: Prepare legacy V3/V4 update announcement
         shell: bash

@@ -294,6 +294,59 @@
           ".validate": false
         }
       }
+    },
+    "installedApps": {
+      "$child": {
+        "$parent": {
+          ".read": "((auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') || (auth != null && auth.uid === $parent && auth.token.email_verified === true)) && root.child('links').child($child).val() === $parent",
+          ".write": "(auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') && (!newData.exists() || (root.child('links').child($child).val() === $parent))",
+          ".validate": "newData.hasChildren(['updatedAt'])",
+          "updatedAt": {
+            ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 60000"
+          },
+          "apps": {
+            "$pkg": {
+              ".validate": "$pkg.matches(/^[A-Za-z0-9_~]+$/) && $pkg.length <= 180 && newData.hasChildren(['name','controllable','system'])",
+              "name": {
+                ".validate": "newData.isString() && newData.val().length <= 100"
+              },
+              "controllable": {
+                ".validate": "newData.isBoolean()"
+              },
+              "system": {
+                ".validate": "newData.isBoolean()"
+              },
+              "icon": {
+                ".validate": "newData.isString() && newData.val().length <= 8192"
+              },
+              "$other": {
+                ".validate": false
+              }
+            }
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
+    "parentPins": {
+      "$child": {
+        "$parent": {
+          ".read": "((auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') || (auth != null && auth.uid === $parent && auth.token.email_verified === true)) && root.child('links').child($child).val() === $parent",
+          ".write": "((auth != null && auth.uid === $parent && auth.token.email_verified === true) && root.child('links').child($child).val() === $parent) || ((auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') && !newData.exists())",
+          ".validate": "newData.hasChildren(['salt','hash'])",
+          "salt": {
+            ".validate": "newData.isString() && newData.val().length === 24"
+          },
+          "hash": {
+            ".validate": "newData.isString() && newData.val().length === 44"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
     }
   }
 }
