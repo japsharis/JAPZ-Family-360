@@ -237,6 +237,21 @@
             "$pkg": {
               ".validate": "$pkg.matches(/^[A-Za-z0-9_~]+$/) && $pkg.length <= 180 && newData.val() === true"
             }
+          },
+          "familyEnabled": {
+            ".validate": "newData.isBoolean()"
+          },
+          "internetEnabled": {
+            ".validate": "newData.isBoolean()"
+          },
+          "bedtimeEnabled": {
+            ".validate": "newData.isBoolean()"
+          },
+          "bedtimeStart": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1439"
+          },
+          "bedtimeEnd": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1439"
           }
         }
       }

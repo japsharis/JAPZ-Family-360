@@ -117,9 +117,11 @@ public final class FamilyControlService extends AccessibilityService {
     boolean permitted(){return online&&linked&&ready&&policy!=null&&enabled()&&parent.equals(getSharedPreferences("family_control",0).getString("parent",""));}
     void enforce(String pkg){
         if(!permitted()||!apps.containsKey(pkg)||!usage.containsKey(pkg))return;
+        if(Boolean.FALSE.equals(policy.child("familyEnabled").getValue(Boolean.class)))return;
         DataSnapshot a=policy.child("apps").child(pkg.replace('.','~'));
         Long limit=number(a.child("limit")),total=number(policy.child("total"));
         boolean block=Boolean.TRUE.equals(a.child("blocked").getValue(Boolean.class))||(limit!=null&&limit>=0&&usage.get(pkg)>=limit*60000L)||(total!=null&&total>=0&&totalMs>=total*60000L);
+        if(Boolean.TRUE.equals(policy.child("bedtimeEnabled").getValue(Boolean.class))){Long start=number(policy.child("bedtimeStart")),end=number(policy.child("bedtimeEnd"));int st=start==null?1260:start.intValue(),en=end==null?420:end.intValue();Calendar c=Calendar.getInstance();int n=c.get(Calendar.HOUR_OF_DAY)*60+c.get(Calendar.MINUTE);if(st!=en&&(st<en?n>=st&&n<en:n>=st||n<en))block=true;}
         long now=SystemClock.elapsedRealtime();if(block&&now-lastHome>2000){lastHome=now;performGlobalAction(GLOBAL_ACTION_HOME);android.widget.Toast.makeText(this,"Family screen-time limit reached",android.widget.Toast.LENGTH_SHORT).show();}
     }
     void applyDevice(){

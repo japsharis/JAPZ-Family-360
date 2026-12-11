@@ -13,7 +13,7 @@ public final class FamilyFirewallService extends VpnService {
     private final Handler handler=new Handler(Looper.getMainLooper());
     private DatabaseReference linkRef,policyRef,connectionRef;
     private ValueEventListener linkListener,policyListener,connectionListener;
-    private boolean running=false,linked=false,online=false;
+    private boolean running=false,linked=false,online=false,filterEnabled=true;
     private String child="",parent="";
     private Set<String> desired=new HashSet<>(),applied=new HashSet<>();
     private ParcelFileDescriptor tunnel;
@@ -32,7 +32,7 @@ public final class FamilyFirewallService extends VpnService {
         linkRef=db.child("links").child(child);linkListener=new ValueEventListener(){public void onDataChange(DataSnapshot s){
             linked=parent.equals(s.getValue(String.class));if(!linked){stopSelf();return;}
             if(policyRef!=null)return;
-            policyRef=db.child("controls").child(child).child(parent).child("internet");policyListener=new ValueEventListener(){public void onDataChange(DataSnapshot data){desired.clear();for(DataSnapshot x:data.getChildren()){String k=x.getKey();if(k!=null&&Boolean.TRUE.equals(x.getValue(Boolean.class)))desired.add(k.replace('~','.'));}refresh();}public void onCancelled(DatabaseError e){desired.clear();closeTunnel();}};policyRef.addValueEventListener(policyListener);
+            policyRef=db.child("controls").child(child).child(parent);policyListener=new ValueEventListener(){public void onDataChange(DataSnapshot data){desired.clear();filterEnabled=!Boolean.FALSE.equals(data.child("internetEnabled").getValue(Boolean.class));for(DataSnapshot x:data.child("internet").getChildren()){String k=x.getKey();if(k!=null&&Boolean.TRUE.equals(x.getValue(Boolean.class)))desired.add(k.replace('~','.'));}refresh();}public void onCancelled(DatabaseError e){desired.clear();closeTunnel();}};policyRef.addValueEventListener(policyListener);
         }public void onCancelled(DatabaseError e){stopSelf();}};linkRef.addValueEventListener(linkListener);
         handler.post(tick);return START_NOT_STICKY;
     }
@@ -47,6 +47,7 @@ public final class FamilyFirewallService extends VpnService {
         NotificationManager nm=getSystemService(NotificationManager.class);
         if(!nm.areNotificationsEnabled()||nm.getNotificationChannel(CHANNEL).getImportance()==NotificationManager.IMPORTANCE_NONE||!parent.equals(getSharedPreferences("family_control",0).getString("vpn_parent",""))){stopSelf();return;}
         if(!linked||!online){closeTunnel();notice("Waiting for connection • filter inactive");return;}
+        if(!filterEnabled){closeTunnel();notice("Internet filtering paused by parent");return;}
         Set<String> selected=new HashSet<>(desired);selected.retainAll(FamilyControlService.eligibleApps(this).keySet());
         if(selected.isEmpty()){closeTunnel();notice("No apps selected • internet allowed");return;}
         if(tunnel!=null&&selected.equals(applied))return;
