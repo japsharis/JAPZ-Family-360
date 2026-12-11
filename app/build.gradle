@@ -9,18 +9,34 @@ android {
         applicationId 'com.japz.family360'
         minSdk 26
         targetSdk 35
-        versionCode 4
-        versionName '4.0-preview'
+        versionCode 5
+        versionName '5.0-preview'
     }
     flavorDimensions 'role'
     productFlavors {
         parent { dimension 'role'; applicationIdSuffix '.parent'; manifestPlaceholders = [appLabel:'JAPZ Family 360']; buildConfigField 'boolean', 'IS_PARENT', 'true' }
         child { dimension 'role'; applicationIdSuffix '.child'; manifestPlaceholders = [appLabel:'JAPZ Kids 360']; buildConfigField 'boolean', 'IS_PARENT', 'false' }
     }
+    signingConfigs {
+        if (System.getenv('JAPZ_SIGNING_FILE')) {
+            stable {
+                storeFile file(System.getenv('JAPZ_SIGNING_FILE'))
+                storePassword System.getenv('JAPZ_SIGNING_STORE_PASSWORD')
+                keyAlias System.getenv('JAPZ_SIGNING_ALIAS')
+                keyPassword System.getenv('JAPZ_SIGNING_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            if (System.getenv('JAPZ_SIGNING_FILE')) signingConfig signingConfigs.stable
+        }
+    }
     buildFeatures { buildConfig true }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
 }
 dependencies {
+    implementation 'androidx.core:core:1.13.1'
     implementation platform('com.google.firebase:firebase-bom:33.7.0')
     implementation 'com.google.firebase:firebase-auth'
     implementation 'com.google.firebase:firebase-database'

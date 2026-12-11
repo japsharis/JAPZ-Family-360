@@ -33,44 +33,8 @@ public class MainActivity extends Activity {
     private String locationParent="";
     private boolean locationBusy=false;
 
-    private boolean updateChecking=false;
-    private AlertDialog updateDialog;
-    private long lastUpdateCheck=0;
-    void checkForUpdate(boolean manual){
-        if(updateChecking || !active || isFinishing())return;
-        long elapsed=android.os.SystemClock.elapsedRealtime();
-        if(!manual && lastUpdateCheck!=0 && elapsed-lastUpdateCheck<60000)return;
-        lastUpdateCheck=elapsed;updateChecking=true;
-        db.child("appUpdates").get().addOnCompleteListener(task->{
-            updateChecking=false;
-            if(!active||isFinishing()||isDestroyed())return;
-            if(!task.isSuccessful()){if(manual)msg("Update check unavailable. Try again later.");return;}
-            DataSnapshot data=task.getResult();
-            Long version;
-            String name,runId,notes;
-            try{
-                version=data.child("versionCode").getValue(Long.class);
-                name=data.child("versionName").getValue(String.class);
-                runId=data.child("runId").getValue(String.class);
-                notes=data.child("notes").getValue(String.class);
-            }catch(Exception e){if(manual)msg("Update information is invalid.");return;}
-            if(version==null||version<=BuildConfig.VERSION_CODE){if(manual)msg("You have the latest published version, or no update has been published.");return;}
-            if(runId==null||!runId.matches("[0-9]{1,20}")||name==null||name.length()>60){if(manual)msg("Update information is invalid.");return;}
-            if(updateDialog!=null&&updateDialog.isShowing())return;
-            android.content.SharedPreferences prefs=getSharedPreferences("update_notice",MODE_PRIVATE);
-            long now=System.currentTimeMillis();
-            long previous=prefs.getLong("shownAt",0);
-            if(!manual&&prefs.getLong("shownVersion",0)==version&&now>=previous&&now-previous<86400000L)return;
-            String url="https://github.com/japsharis/JAPZ-Family-360/actions/runs/"+runId;
-            String description="Installed: "+BuildConfig.VERSION_NAME+"\nAvailable: "+name+"\n\n"+(notes==null?"A new version is ready to download.":notes.substring(0,Math.min(notes.length(),500)))+"\n\nUpdate Now opens the official GitHub build. Sign in, download the ZIP, extract your APK and install it.";
-            updateDialog=new AlertDialog.Builder(this).setTitle("New update available").setMessage(description)
-                .setPositiveButton("Update Now",(d,which)->{try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url)));}catch(Exception e){msg("Could not open GitHub. Try checking again.");}})
-                .setNegativeButton("Later",(d,which)->{}).create();
-            updateDialog.setOnDismissListener(d->updateDialog=null);
-            updateDialog.show();
-            prefs.edit().putLong("shownVersion",version).putLong("shownAt",now).apply();
-        });
-    }
+    private UpdateController updater;
+    void checkForUpdate(boolean manual){if(updater!=null)updater.check(manual);}
     private boolean active=false, autoShare=false, sharePending=false;
     private final Handler handler=new Handler(Looper.getMainLooper());
     private final ArrayList<DatabaseReference> watchedRefs=new ArrayList<>();
@@ -82,8 +46,8 @@ public class MainActivity extends Activity {
         watchedRefs.add(ref);watchedListeners.add(l);ref.addValueEventListener(l);
     }
     @Override protected void onStart(){super.onStart();active=true;render();checkForUpdate(false);}
-    @Override protected void onStop(){active=false;stopInviteWatch();if(updateDialog!=null)updateDialog.dismiss();autoShare=false;handler.removeCallbacks(tick);clearWatch();super.onStop();}
-    @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);clearWatch();super.onDestroy();}
+    @Override protected void onStop(){active=false;stopInviteWatch();if(updater!=null)updater.stop();autoShare=false;handler.removeCallbacks(tick);clearWatch();super.onStop();}
+    @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);if(updater!=null)updater.stop();clearWatch();super.onDestroy();}
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -92,6 +56,7 @@ public class MainActivity extends Activity {
         auth=FirebaseAuth.getInstance();
         db=FirebaseDatabase.getInstance().getReference();
         readInvite(getIntent());
+        updater=new UpdateController(this);
     }
     void readInvite(Intent intent){
         if(!BuildConfig.IS_PARENT||intent==null||intent.getData()==null)return;
@@ -101,6 +66,8 @@ public class MainActivity extends Activity {
         }
     }
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);readInvite(intent);if(active)render();}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==91&&updater!=null)updater.resumeInstall();}
+    boolean updateScreenActive(){return active&&!isFinishing()&&!isDestroyed();}
     int dp(int n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
     void shell(String subtitle){
         ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(dark);
@@ -140,7 +107,7 @@ public class MainActivity extends Activity {
         else {if(u==null)childStart();else if(u.isAnonymous())child(u);else {auth.signOut();childStart();}}
     }
     void login(){
-        shell("Parent sign in • V4 preview");
+        shell("Parent sign in • V5 preview");
         EditText email=field("Email address",false);email.setInputType(33);
         EditText password=field("Password",true);
         button("Sign in",()->{if(val(email).isEmpty()||password.length()==0){msg("Enter email and password.");return;}busy=true;auth.signInWithEmailAndPassword(val(email),password.getText().toString()).addOnSuccessListener(x->render()).addOnFailureListener(this::error);});
