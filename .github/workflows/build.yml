@@ -1,11 +1,6 @@
 name: Build Android preview
 on:
   workflow_dispatch:
-    inputs:
-      publish_tested_release:
-        description: 'Publish signed update after both apps and device controls have been tested'
-        type: boolean
-        default: false
   push:
     paths:
       - 'app/**'
@@ -13,13 +8,17 @@ on:
       - 'gradle.properties'
       - '.github/workflows/build.yml'
 permissions:
-  contents: write
+  contents: read
 concurrency:
   group: japz-android-build-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
+      version: ${{ steps.version.outputs.code }}
+      name: ${{ steps.version.outputs.name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -47,6 +46,7 @@ jobs:
           test -f "$SDK/platforms/android-35/android.jar"
           test -x "$SDK/build-tools/35.0.0/aapt2"
       - name: Configure permanent APK signing
+        id: signing
         shell: bash
         env:
           SIGNING_BUNDLE: ${{ secrets.JAPZ_SIGNING_BUNDLE }}
@@ -78,6 +78,7 @@ jobs:
           PY
           export JAPZ_BUNDLE_PASSWORD="$(python3 -c 'import os,json;print(json.loads(os.environ["SIGNING_BUNDLE"])["password"])')"
           keytool -list -keystore "$RUNNER_TEMP/japz-signing.jks" -storepass:env JAPZ_BUNDLE_PASSWORD >/dev/null
+          echo "signed=true" >> "$GITHUB_OUTPUT"
           echo "Permanent signing configured and keystore validated."
           echo "Permanent signing configured." >> "$GITHUB_STEP_SUMMARY"
       - run: gradle --no-daemon :app:assembleParentDebug :app:assembleChildDebug
@@ -108,9 +109,19 @@ jobs:
               echo "V6 signing certificate matches: $(basename "$APK")"
             done
           fi
+      - name: Determine release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          CODE=$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]+([0-9]+).*$/\1/p' app/build.gradle)
+          NAME=$(sed -nE "s/^[[:space:]]*versionName[[:space:]]+'([^']+)'.*$/\1/p" app/build.gradle)
+          test -n "$CODE" && test -n "$NAME"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v4
         with:
-          name: JAPZ-Family360-V8-preview
+          name: JAPZ-Family360-V${{ steps.version.outputs.code }}-preview
           path: dist/*.apk
       - name: Prepare legacy V3/V4 update announcement
         shell: bash
@@ -125,31 +136,99 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
               f.write("## Firebase update announcement\nAfter confirming the build and testing, set the appUpdates node to:\n```json\n" + json.dumps(metadata, indent=2) + "\n```\n")
           PY
-      - name: Publish public APK release
-        if: github.ref == 'refs/heads/main' && (vars.JAPZ_RELEASE_APPROVED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.publish_tested_release == true))
-        shell: bash
+      - name: Remove temporary signing file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/japz-signing.jks"
+  install-test:
+    needs: build
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [31, 35]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: JAPZ-Family360-V${{ needs.build.outputs.version }}-preview
+          path: candidate
+      - name: Download currently published baseline
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          CODE=$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]+([0-9]+).*$/\1/p' app/build.gradle)
-          NAME=$(sed -nE "s/^[[:space:]]*versionName[[:space:]]+'([^']+)'.*$/\1/p" app/build.gradle)
-          test -n "$CODE" && test -n "$NAME"
+          mkdir -p baseline
+          gh release download --repo japsharis/JAPZ-Family-360 --pattern '*.apk' --dir baseline
+          test -s baseline/JAPZ-Family360-Parent.apk
+          test -s baseline/JAPZ-Kids360-Child.apk
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Enable emulator hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test fresh installs and upgrades
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect
+          script: |
+            adb install candidate/JAPZ-Kids360-Child.apk
+            adb install candidate/JAPZ-Family360-Parent.apk
+            adb shell am start -W -n com.japz.family360.child/com.japz.family360.MainActivity | tee /tmp/child-launch.txt
+            grep -q 'Status: ok' /tmp/child-launch.txt
+            adb shell am start -W -n com.japz.family360.parent/com.japz.family360.MainActivity | tee /tmp/parent-launch.txt
+            grep -q 'Status: ok' /tmp/parent-launch.txt
+            adb uninstall com.japz.family360.child
+            adb uninstall com.japz.family360.parent
+            adb install baseline/JAPZ-Kids360-Child.apk
+            adb install baseline/JAPZ-Family360-Parent.apk
+            adb install -r candidate/JAPZ-Kids360-Child.apk
+            adb install -r candidate/JAPZ-Family360-Parent.apk
+            adb shell am start -W -n com.japz.family360.child/com.japz.family360.MainActivity | tee /tmp/child-upgrade.txt
+            grep -q 'Status: ok' /tmp/child-upgrade.txt
+            adb shell am start -W -n com.japz.family360.parent/com.japz.family360.MainActivity | tee /tmp/parent-upgrade.txt
+            grep -q 'Status: ok' /tmp/parent-upgrade.txt
+  publish:
+    needs: [build, install-test]
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: JAPZ-Family360-V${{ needs.build.outputs.version }}-preview
+          path: dist
+      - name: Publish verified signed preview automatically
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CODE: ${{ needs.build.outputs.version }}
+          NAME: ${{ needs.build.outputs.name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPO=japsharis/JAPZ-Family-360
           TAG="v$CODE"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "Release $TAG already exists. Increment versionCode for a new release." >> "$GITHUB_STEP_SUMMARY"
+          [[ "$CODE" =~ ^[1-9][0-9]*$ ]]
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; increment versionCode for new updates." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          if [[ -z "${JAPZ_SIGNING_FILE:-}" ]]; then
-            echo "Release publication skipped: configure stable signing before publishing future updates." >> "$GITHUB_STEP_SUMMARY"
+          LATEST=$(gh api "repos/$REPO/releases/latest" --jq .tag_name)
+          [[ "$LATEST" =~ ^v[1-9][0-9]*$ ]]
+          if (( CODE <= ${LATEST#v} )); then
+            echo "Candidate version is not newer than the published release."
             exit 0
           fi
-          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
-          "$APKSIGNER" verify --verbose dist/JAPZ-Family360-Parent.apk
-          "$APKSIGNER" verify --verbose dist/JAPZ-Kids360-Child.apk
           (cd dist && sha256sum *.apk > SHA256SUMS.txt)
-          gh release create "$TAG" dist/*.apk dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "JAPZ Family 360 $NAME" --notes "Android sideload preview. Use the APK for your device role. Android installation confirmation is required." --latest
-          echo "Public APK release: $TAG" >> "$GITHUB_STEP_SUMMARY"
-      - name: Remove temporary signing file
-        if: always()
-        run: rm -f "$RUNNER_TEMP/japz-signing.jks"
+          gh release create "$TAG" dist/*.apk dist/SHA256SUMS.txt --repo "$REPO" --target "$GITHUB_SHA" --title "JAPZ Family 360 $NAME" --notes "Opt-in sideload preview. APK integrity, signatures and Android 12/15 emulator installation/upgrade checked. Real-device family-control behavior is not certified. Update both apps; publish matching Firebase rules first. Android installer confirmation required." --latest
+          gh api "repos/$REPO/releases/tags/$TAG" --jq '.assets[] | {name, size, digest}'
+          echo "Published signed preview $TAG for in-app updates." >> "$GITHUB_STEP_SUMMARY"
