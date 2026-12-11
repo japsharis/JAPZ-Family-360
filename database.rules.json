@@ -265,6 +265,29 @@
             "$pkg": {
               ".validate": "$pkg.matches(/^[A-Za-z0-9_~]+$/) && $pkg.length <= 180 && newData.val() === true"
             }
+          },
+          "homeAt": {
+            ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 60000"
+          },
+          "paused": {
+            ".validate": "newData.isBoolean()"
+          },
+          "alwaysAllow": {
+            "$pkg": {
+              ".validate": "$pkg.matches(/^[A-Za-z0-9_~]+$/) && $pkg.length <= 180 && newData.val() === true"
+            }
+          },
+          "extraTime": {
+            ".validate": "newData.hasChildren(['at','minutes'])",
+            "at": {
+              ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 60000"
+            },
+            "minutes": {
+              ".validate": "newData.val() === 5 || newData.val() === 10 || newData.val() === 15 || newData.val() === 30"
+            },
+            "$other": {
+              ".validate": false
+            }
           }
         }
       }
@@ -431,6 +454,30 @@
                 ".validate": false
               }
             }
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
+    "liveUsage": {
+      "$child": {
+        "$parent": {
+          ".read": "((auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') || (auth != null && auth.uid === $parent && auth.token.email_verified === true)) && root.child('links').child($child).val() === $parent",
+          ".write": "(auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') && (!newData.exists() || (root.child('links').child($child).val() === $parent))",
+          ".validate": "newData.hasChildren(['seconds','updatedAt'])",
+          "seconds": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 86400"
+          },
+          "updatedAt": {
+            ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 60000"
+          },
+          "appName": {
+            ".validate": "newData.isString() && newData.val().length <= 100"
+          },
+          "sessionSeconds": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 86400"
           },
           "$other": {
             ".validate": false

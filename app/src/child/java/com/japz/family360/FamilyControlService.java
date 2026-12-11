@@ -22,7 +22,8 @@ public final class FamilyControlService extends AccessibilityService {
     private String child="", parent="", foreground="";
     private boolean linked=false, ready=false, alive=false, reportPending=false;
     private DataSnapshot policy;
-    private long lastReport=0,lastHome=0,lastPolicyAt=0;
+    private long lastReport=0,lastHome=0,lastPolicyAt=0,lastLive=0,sessionStart=0;
+    private String sessionApp="";private boolean livePending=false,livePublished=false,limitWasReached=false;
     private Integer lastBrightness,lastVolume;
     private final Map<String,String> apps=new HashMap<>();
     private final Map<String,Long> firstInstalled=new HashMap<>();
@@ -54,13 +55,14 @@ public final class FamilyControlService extends AccessibilityService {
         }
         Notification.Builder n=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_lock_idle_lock).setContentTitle("JAPZ Family Controls").setContentText("Visible family controls are enabled. Tap for settings.").setOngoing(true).setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT));
         getSystemService(NotificationManager.class).notify(702,n.build());
-        if(!linked||!ready)return;
+        if(!linked||!ready){clearLimitDisplay();return;}
         long now=SystemClock.elapsedRealtime();
         if(now-lastCatalog>10000||apps.isEmpty()){catalog();lastCatalog=now;}
         if(online&&permitted()&&parent.equals(getSharedPreferences("family_control",0).getString("inventory_parent",""))&&(lastInventory==0||now-lastInventory>=60000)){lastInventory=now;sendInventory();}
         boolean measured=measure();
         applyDevice();
-        if(measured)enforce(foreground);
+        if(measured){updateLimitState();enforce(foreground);}else clearLimitDisplay();
+        if(now-lastLive>=5000||lastLive==0){lastLive=now;reportLive(measured);}
         if(now-lastReport>60000||lastReport==0){lastReport=now;report(measured);}
     }
     void attach(){
@@ -74,7 +76,7 @@ public final class FamilyControlService extends AccessibilityService {
         }public void onCancelled(DatabaseError e){if(linkListener==this){linked=false;detachPolicy();}}};linkRef.addValueEventListener(linkListener);
     }
     void detachPolicy(){if(policyRef!=null&&policyListener!=null)policyRef.removeEventListener(policyListener);policyRef=null;policyListener=null;policy=null;ready=false;lastBrightness=null;lastVolume=null;}
-    void detach(){if(linkRef!=null&&linkListener!=null)linkRef.removeEventListener(linkListener);linkRef=null;linkListener=null;detachPolicy();linked=false;child="";parent="";lastReport=0;apps.clear();firstInstalled.clear();lastCatalog=0;lastInventory=0;lastInventorySignature="";inventoryPending=false;}
+    void detach(){clearLive();clearLimitDisplay();limitWasReached=false;sessionApp="";sessionStart=0;if(linkRef!=null&&linkListener!=null)linkRef.removeEventListener(linkListener);linkRef=null;linkListener=null;detachPolicy();linked=false;child="";parent="";lastReport=0;lastLive=0;apps.clear();firstInstalled.clear();lastCatalog=0;lastInventory=0;lastInventorySignature="";inventoryPending=false;}
     void catalog(){apps.clear();apps.putAll(eligibleApps(this));firstInstalled.clear();for(String pkg:apps.keySet())try{firstInstalled.put(pkg,getPackageManager().getPackageInfo(pkg,0).firstInstallTime);}catch(Exception ignored){}}
     static Map<String,String> eligibleApps(Context context){
         PackageManager pm=context.getPackageManager();Map<String,String> result=new HashMap<>();Set<String> excluded=new HashSet<>();
@@ -132,17 +134,47 @@ public final class FamilyControlService extends AccessibilityService {
     boolean permitted(){return online&&linked&&ready&&policy!=null&&enabled()&&parent.equals(getSharedPreferences("family_control",0).getString("parent",""));}
     void enforce(String pkg){
         if(!permitted()||!apps.containsKey(pkg)||!usage.containsKey(pkg))return;
-        if(Boolean.FALSE.equals(policy.child("familyEnabled").getValue(Boolean.class)))return;
+        if(Boolean.FALSE.equals(policy.child("familyEnabled").getValue(Boolean.class))||!screenAvailable())return;
         DataSnapshot a=policy.child("apps").child(pkg.replace('.','~'));
         Long limit=number(a.child("limit")),total=number(policy.child("total"));
-        boolean block=Boolean.TRUE.equals(a.child("blocked").getValue(Boolean.class))||(limit!=null&&limit>=0&&usage.get(pkg)>=limit*60000L)||(total!=null&&total>=0&&totalMs>=total*60000L);
+        boolean overall=(dailyReached()||(Boolean.TRUE.equals(policy.child("paused").getValue(Boolean.class))&&!extraActive()))&&!alwaysAllowed(pkg);
+        boolean block=Boolean.TRUE.equals(a.child("blocked").getValue(Boolean.class))||(limit!=null&&limit>=0&&usage.get(pkg)>=limit*60000L)||overall;
         Long first=firstInstalled.get(pkg),since=number(policy.child("reviewSince")),approved=number(policy.child("approvedInstalls").child(pkg.replace('.','~')));if(first!=null&&since!=null&&first>=since&&!first.equals(approved))block=true;
         if(Boolean.TRUE.equals(policy.child("bedtimeEnabled").getValue(Boolean.class))){Long start=number(policy.child("bedtimeStart")),end=number(policy.child("bedtimeEnd"));int st=start==null?1260:start.intValue(),en=end==null?420:end.intValue();Calendar c=Calendar.getInstance();int n=c.get(Calendar.HOUR_OF_DAY)*60+c.get(Calendar.MINUTE);if(st!=en&&(st<en?n>=st&&n<en:n>=st||n<en))block=true;}
-        long now=SystemClock.elapsedRealtime();if(block&&now-lastHome>2000){lastHome=now;performGlobalAction(GLOBAL_ACTION_HOME);android.widget.Toast.makeText(this,"Family screen-time limit reached",android.widget.Toast.LENGTH_SHORT).show();}
+        long now=SystemClock.elapsedRealtime();if(block&&now-lastHome>2000){lastHome=now;performGlobalAction(GLOBAL_ACTION_HOME);android.widget.Toast.makeText(this,overall?"Daily limit or app pause active":"App restriction active",android.widget.Toast.LENGTH_SHORT).show();if(overall){try{Intent screen=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP);startActivity(screen);}catch(Exception ignored){}}}
+    }
+    boolean screenAvailable(){PowerManager pm=getSystemService(PowerManager.class);KeyguardManager kg=getSystemService(KeyguardManager.class);return pm!=null&&pm.isInteractive()&&kg!=null&&!kg.isKeyguardLocked();}
+    boolean alwaysAllowed(String pkg){return policy!=null&&Boolean.TRUE.equals(policy.child("alwaysAllow").child(pkg.replace('.','~')).getValue(Boolean.class));}
+    boolean extraActive(){if(policy==null)return false;Long at=number(policy.child("extraTime").child("at")),mins=number(policy.child("extraTime").child("minutes"));long now=System.currentTimeMillis();return at!=null&&mins!=null&&mins>0&&mins<=30&&now>=at-10000L&&now<at+mins*60000L;}
+    boolean dailyReached(){if(policy==null||extraActive())return false;Long total=number(policy.child("total"));return total!=null&&total>=0&&totalMs>=total*60000L;}
+    void clearLimitDisplay(){getSharedPreferences("family_limit_display",0).edit().clear().apply();}
+    void updateLimitState(){
+        if(!permitted()||Boolean.FALSE.equals(policy.child("familyEnabled").getValue(Boolean.class))){clearLimitDisplay();limitWasReached=false;return;}
+        boolean reached=dailyReached(),paused=Boolean.TRUE.equals(policy.child("paused").getValue(Boolean.class))&&!extraActive();
+        if(!reached&&!paused){clearLimitDisplay();limitWasReached=false;return;}
+        Set<String> allowed=new HashSet<>();for(String pkg:apps.keySet())if(alwaysAllowed(pkg)&&!Boolean.TRUE.equals(policy.child("apps").child(pkg.replace('.','~')).child("blocked").getValue(Boolean.class)))allowed.add(pkg);
+        Long total=number(policy.child("total"));getSharedPreferences("family_limit_display",0).edit().putString("parent",parent).putBoolean("limited",true).putBoolean("paused",paused&&!reached).putLong("limit",total==null?-1:total).putLong("used",totalMs/60000L).putLong("updated",System.currentTimeMillis()).putStringSet("allowed",allowed).apply();
+        if(reached&&!limitWasReached&&screenAvailable()&&apps.containsKey(foreground)&&!alwaysAllowed(foreground)){
+            String day=new java.text.SimpleDateFormat("yyyyMMdd",Locale.US).format(new Date());SharedPreferences p=getSharedPreferences("family_control",0);String key="daily_lock_"+parent;
+            if(!day.equals(p.getString(key,""))){p.edit().putString(key,day).apply();if(Build.VERSION.SDK_INT>=28)performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);else performGlobalAction(GLOBAL_ACTION_HOME);}
+            limitWasReached=true;
+        }
+    }
+    void clearLive(){if(livePublished&&!child.isEmpty()&&!parent.isEmpty())FirebaseDatabase.getInstance().getReference("liveUsage").child(child).child(parent).removeValue();livePublished=false;livePending=false;}
+    void reportLive(boolean measured){
+        boolean consent=parent.equals(getSharedPreferences("family_control",0).getString("live_usage_parent",""));
+        if(!consent||!measured||!permitted()){clearLive();sessionApp="";sessionStart=0;return;}if(livePending)return;
+        String pkg=screenAvailable()&&apps.containsKey(foreground)?foreground:"";long now=SystemClock.elapsedRealtime();
+        if(!pkg.equals(sessionApp)){sessionApp=pkg;sessionStart=now;}
+        Map<String,Object> data=new HashMap<>();data.put("seconds",Math.min(86400L,Math.max(0,totalMs/1000L)));data.put("updatedAt",ServerValue.TIMESTAMP);
+        if(!pkg.isEmpty()){data.put("appName",apps.get(pkg));data.put("sessionSeconds",Math.min(86400L,Math.max(0,(now-sessionStart)/1000L)));}
+        final String id=child,p=parent;livePending=true;livePublished=true;
+        FirebaseDatabase.getInstance().getReference("liveUsage").child(id).child(p).setValue(data).addOnCompleteListener(t->{if(id.equals(child)&&p.equals(parent)){livePending=false;if(!parent.equals(getSharedPreferences("family_control",0).getString("live_usage_parent","")))clearLive();}});
     }
     void applyDevice(){
         if(!permitted())return;
-        Long b=number(policy.child("brightness")),v=number(policy.child("volume")),l=number(policy.child("lockAt"));
+        Long b=number(policy.child("brightness")),v=number(policy.child("volume")),l=number(policy.child("lockAt")),home=number(policy.child("homeAt"));
+        if(home!=null&&Math.abs(System.currentTimeMillis()-home)<30000L){android.content.SharedPreferences prefs=getSharedPreferences("family_control",0);String key="home_"+parent;if(home>prefs.getLong(key,0)){prefs.edit().putLong(key,home).apply();if(screenAvailable()&&apps.containsKey(foreground)){performGlobalAction(GLOBAL_ACTION_HOME);sessionApp="";sessionStart=0;}}}
         try{if(b!=null&&b>=10&&b<=100&&Settings.System.canWrite(this)&&!Integer.valueOf(b.intValue()).equals(lastBrightness)){Settings.System.putInt(getContentResolver(),Settings.System.SCREEN_BRIGHTNESS_MODE,Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);if(Settings.System.putInt(getContentResolver(),Settings.System.SCREEN_BRIGHTNESS,Math.max(26,(int)(b*255/100))))lastBrightness=b.intValue();}}catch(Exception ignored){}
         try{if(v!=null&&v>=0&&v<=100&&!Integer.valueOf(v.intValue()).equals(lastVolume)){AudioManager a=getSystemService(AudioManager.class);a.setStreamVolume(AudioManager.STREAM_MUSIC,(int)(v*a.getStreamMaxVolume(AudioManager.STREAM_MUSIC)/100),0);lastVolume=v.intValue();}}catch(Exception ignored){}
         if(l!=null&&android.os.Build.VERSION.SDK_INT>=28&&Math.abs(System.currentTimeMillis()-l)<60000L){
@@ -157,7 +189,7 @@ public final class FamilyControlService extends AccessibilityService {
         if(measured){Map<String,Object> m=new HashMap<>();m.put("minutes",Math.min(1440L,totalMs/60000L));m.put("updatedAt",ServerValue.TIMESTAMP);changes.put("status/"+child,m);}
         FirebaseDatabase.getInstance().getReference().updateChildren(changes).addOnCompleteListener(t->reportPending=false);
     }
-    @Override public void onAccessibilityEvent(AccessibilityEvent event){if(event==null||event.getPackageName()==null)return;if(event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){foreground=event.getPackageName().toString();enforce(foreground);}}
+    @Override public void onAccessibilityEvent(AccessibilityEvent event){if(event==null||event.getPackageName()==null)return;if(event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){String next=event.getPackageName().toString();if(!next.equals(foreground)){foreground=next;sessionApp="";sessionStart=0;}enforce(foreground);}}
     @Override public void onInterrupt(){ready=false;}
     @Override public void onDestroy(){alive=false;handler.removeCallbacksAndMessages(null);if(connectionRef!=null&&connectionListener!=null)connectionRef.removeEventListener(connectionListener);detach();getSystemService(NotificationManager.class).cancel(702);super.onDestroy();}
 }
