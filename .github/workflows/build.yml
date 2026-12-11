@@ -109,6 +109,13 @@ jobs:
               echo "V6 signing certificate matches: $(basename "$APK")"
             done
           fi
+      - name: Test missing and delayed usage reports
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/usage-tests"
+          javac -d "$RUNNER_TEMP/usage-tests" app/src/main/java/com/japz/family360/UsageDisplay.java tests/UsageDisplayTest.java
+          java -cp "$RUNNER_TEMP/usage-tests" com.japz.family360.UsageDisplayTest
       - name: Determine release version
         id: version
         shell: bash
@@ -184,8 +191,12 @@ jobs:
             adb install candidate/JAPZ-Family360-Parent.apk
             adb shell am start -W -n com.japz.family360.child/com.japz.family360.MainActivity | tee /tmp/child-launch.txt
             grep -q 'Status: ok' /tmp/child-launch.txt
+            sleep 5
+            adb shell pidof com.japz.family360.child | grep -E '[0-9]+'
             adb shell am start -W -n com.japz.family360.parent/com.japz.family360.MainActivity | tee /tmp/parent-launch.txt
             grep -q 'Status: ok' /tmp/parent-launch.txt
+            sleep 5
+            adb shell pidof com.japz.family360.parent | grep -E '[0-9]+'
             adb uninstall com.japz.family360.child
             adb uninstall com.japz.family360.parent
             adb install baseline/JAPZ-Kids360-Child.apk
@@ -194,8 +205,12 @@ jobs:
             adb install -r candidate/JAPZ-Family360-Parent.apk
             adb shell am start -W -n com.japz.family360.child/com.japz.family360.MainActivity | tee /tmp/child-upgrade.txt
             grep -q 'Status: ok' /tmp/child-upgrade.txt
+            sleep 5
+            adb shell pidof com.japz.family360.child | grep -E '[0-9]+'
             adb shell am start -W -n com.japz.family360.parent/com.japz.family360.MainActivity | tee /tmp/parent-upgrade.txt
             grep -q 'Status: ok' /tmp/parent-upgrade.txt
+            sleep 5
+            adb shell pidof com.japz.family360.parent | grep -E '[0-9]+'
   publish:
     needs: [build, install-test]
     if: github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'

@@ -107,10 +107,10 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,dp(50));p.setMargins(0,dp(6),0,dp(6));body.addView(b,p);
         b.setOnClickListener(v->{if(!busy)r.run();});
     }
-    void msg(String s){status.setText(s);}
+    void msg(String s){if(status!=null)status.setText(s);}
     void error(Exception e){busy=false;msg("Could not complete. Check connection, permissions and configuration.");}
     String val(EditText e){return e.getText().toString().trim();}
-    boolean uidOk(String s){return s.matches("[A-Za-z0-9_-]{20,128}");}
+    boolean uidOk(String s){return s!=null&&s.matches("[A-Za-z0-9_-]{20,128}");}
     void copy(String title,String value){((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText(title,value));msg("Copied. Share only with your family member.");}
     void render(){
         clearWatch(); stopParentLinkWatch(); stopInviteWatch(); autoShare=false; handler.removeCallbacks(tick); busy=false; FirebaseUser u=auth.getCurrentUser();
@@ -118,7 +118,7 @@ public class MainActivity extends Activity {
         else {if(u==null)childStart();else if(u.isAnonymous())child(u);else {auth.signOut();childStart();}}
     }
     void login(){
-        shell("Parent sign in • V7 preview");
+        shell("Parent sign in • "+BuildConfig.VERSION_NAME);
         EditText email=field("Email address",false);email.setInputType(33);
         EditText password=field("Password",true);
         button("Sign in",()->{if(val(email).isEmpty()||password.length()==0){msg("Enter email and password.");return;}busy=true;auth.signInWithEmailAndPassword(val(email),password.getText().toString()).addOnSuccessListener(x->render()).addOnFailureListener(this::error);});
@@ -295,7 +295,7 @@ public class MainActivity extends Activity {
         Runnable paint=()->{
             boolean fresh=timestamp[0]!=null&&today(timestamp[0]);
             DataSnapshot l=live[0];Long ts=l==null?null:l.child("updatedAt").getValue(Long.class),sec=l==null?null:l.child("seconds").getValue(Long.class),session=l==null?null:l.child("sessionSeconds").getValue(Long.class);long age=ts==null?Long.MAX_VALUE:System.currentTimeMillis()-ts;boolean current=connectedNow[0]&&age>=-10000&&age<20000&&sec!=null;
-            if(ring[0]!=null)ring[0].update(current?sec/60:mins[0],target[0],current||fresh);
+            if(ring[0]!=null)ring[0].update(UsageDisplay.minutes(current,sec,mins[0]),target[0],current||fresh);
             if(liveState[0]!=null){liveState[0].setText(current?"● LIVE":"Not live");liveState[0].setTextColor(current?0xff77d7a0:0xffc8c3b8);}
             if(dailyLimitText[0]!=null)dailyLimitText[0].setText(target[0]==null?"Not set":target[0]<0?"Unlimited":duration(target[0]));
             if(appName[0]!=null){String n=current?l.child("appName").getValue(String.class):null;appName[0].setText(n==null?"No live app shared":n);appTime[0].setText(current&&n!=null&&session!=null?"Running for "+secondsLabel(session)+" • "+Math.max(0,age/1000)+"s ago":"Active-app sharing must be enabled on Kids 360.");}
@@ -319,7 +319,7 @@ public class MainActivity extends Activity {
                 watch(FirebaseDatabase.getInstance().getReference(".info/connected"),data->{connectedNow[0]=Boolean.TRUE.equals(data.getValue(Boolean.class));paint.run();},()->{connectedNow[0]=false;paint.run();});
                 liveDashboardPulse=new Runnable(){public void run(){if(active&&id.equals(selected[0])){paint.run();handler.postDelayed(this,1000);}}};handler.post(liveDashboardPulse);
                 watch(controls(u,id).child("total"),data->{if(id.equals(selected[0])){target[0]=data.getValue(Long.class);paint.run();if(limits[0]!=null)limits[0].showValue(target[0]);}},()->{if(id.equals(selected[0])){target[0]=null;paint.run();}});
-            },()->{selected[0]="";familyName.setText("Choose child  ▾");mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Link unavailable or removed");});
+            },()->{live[0]=null;connectedNow[0]=false;selected[0]="";familyName.setText("Choose child  ▾");mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Link unavailable or removed");});
         };
         Runnable pairing=()->pairOptions(u,connect);
         profile.setOnClickListener(v->familyDialog(u,connect,pairing));familyName.setOnClickListener(v->familyDialog(u,connect,pairing));
