@@ -1,0 +1,9 @@
+# One-time automatic APK update setup (V6 and later)
+The app checks GitHub Releases itself, downloads its own APK, verifies checksum, package, version and signing certificate, and opens Android's installation confirmation. No Firebase appUpdates change is required for V5 and later.
+## Add the permanent key
+In GitHub repository Settings > Secrets and variables > Actions > New repository secret, use name JAPZ_SIGNING_BUNDLE and paste the complete private signing JSON bundle as the value. Do not commit the bundle, keystore or password. Keep a secure offline backup of the exact same bundle. This supersedes the four individual signing secrets described in V5-UPDATE-SETUP.md.
+Run Build Android preview on main after the secret is saved. Build artifacts remain available for preview builds, but public releases are only created when the permanent signing bundle is present. Releases are immutable by version convention: increment versionCode and versionName for every new release. Workflow checks APK signatures before publishing.
+## One-time migration
+Earlier debug versions may have a different certificate. Android will not install the permanent-signed V6 over an app signed with another key. Before uninstalling a child app, unlink and erase shared data if migration is required; reinstall and pair again. Parents can sign in again using their existing email. Once both apps have the same permanent signature, subsequent versions can update in place. Android still requires installation approval. Never disable device security to bypass a signature error.
+## Configuration boundary
+Saving the secret requires repository owner access in GitHub. It cannot be supplied through an ordinary source commit. V6 and later require the corresponding Firebase family security rules for their new features; these rules are separate from the release updater.

@@ -41,28 +41,38 @@ jobs:
           fi
           test -f "$SDK/platforms/android-35/android.jar"
           test -x "$SDK/build-tools/35.0.0/aapt2"
-      - name: Configure optional stable signing
+      - name: Configure permanent APK signing
         shell: bash
         env:
-          KEY_B64: ${{ secrets.JAPZ_SIGNING_KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.JAPZ_SIGNING_STORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.JAPZ_SIGNING_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.JAPZ_SIGNING_KEY_PASSWORD }}
+          SIGNING_BUNDLE: ${{ secrets.JAPZ_SIGNING_BUNDLE }}
         run: |
           set -euo pipefail
-          if [[ -n "$KEY_B64" ]]; then
-            test -n "$STORE_PASSWORD" && test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD"
-            umask 077
-            printf '%s' "$KEY_B64" | base64 -d > "$RUNNER_TEMP/japz-signing.jks"
-            {
-              echo "JAPZ_SIGNING_FILE=$RUNNER_TEMP/japz-signing.jks"
-              echo "JAPZ_SIGNING_STORE_PASSWORD=$STORE_PASSWORD"
-              echo "JAPZ_SIGNING_ALIAS=$KEY_ALIAS"
-              echo "JAPZ_SIGNING_KEY_PASSWORD=$KEY_PASSWORD"
-            } >> "$GITHUB_ENV"
-          else
-            echo "Preview signing only: APK updates may require reinstalling." >> "$GITHUB_STEP_SUMMARY"
+          if [[ -z "$SIGNING_BUNDLE" ]]; then
+            echo "Preview signing only. Add JAPZ_SIGNING_BUNDLE to repository Actions secrets to enable public releases." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
+          python3 - <<'PY'
+          import os, json, base64, re
+          from pathlib import Path
+          data = json.loads(os.environ["SIGNING_BUNDLE"])
+          password, alias = data["password"], data["alias"]
+          if not re.fullmatch(r"[A-Za-z0-9_-]{16,128}", password) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", alias):
+              raise ValueError("Invalid signing bundle format")
+          key = base64.b64decode(data["keystore"], validate=True)
+          if len(key) < 256 or len(key) > 32768:
+              raise ValueError("Invalid keystore size")
+          print("::add-mask::" + password)
+          print("::add-mask::" + data["keystore"])
+          path = Path(os.environ["RUNNER_TEMP"]) / "japz-signing.jks"
+          fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+          with os.fdopen(fd, "wb") as f:
+              f.write(key)
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write(f"JAPZ_SIGNING_FILE={path}\nJAPZ_SIGNING_STORE_PASSWORD={password}\nJAPZ_SIGNING_ALIAS={alias}\nJAPZ_SIGNING_KEY_PASSWORD={password}\n")
+          PY
+          export JAPZ_BUNDLE_PASSWORD="$(python3 -c 'import os,json;print(json.loads(os.environ["SIGNING_BUNDLE"])["password"])')"
+          keytool -list -keystore "$RUNNER_TEMP/japz-signing.jks" -storepass:env JAPZ_BUNDLE_PASSWORD >/dev/null
+          echo "Permanent signing configured." >> "$GITHUB_STEP_SUMMARY"
       - run: gradle --no-daemon :app:assembleParentDebug :app:assembleChildDebug
       - run: |
           mkdir -p dist
@@ -72,7 +82,7 @@ jobs:
         with:
           name: JAPZ-Family360-V6-preview
           path: dist/*.apk
-      - name: Prepare update announcement
+      - name: Prepare legacy V3/V4 update announcement
         shell: bash
         run: |
           python3 - <<'PY'
@@ -100,10 +110,13 @@ jobs:
             echo "Release $TAG already exists. Increment versionCode for a new release." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          if [[ -z "${JAPZ_SIGNING_FILE:-}" && "$CODE" != "5" ]]; then
+          if [[ -z "${JAPZ_SIGNING_FILE:-}" ]]; then
             echo "Release publication skipped: configure stable signing before publishing future updates." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          APKSIGNER="${ANDROID_HOME}/build-tools/35.0.0/apksigner"
+          "$APKSIGNER" verify --verbose dist/JAPZ-Family360-Parent.apk
+          "$APKSIGNER" verify --verbose dist/JAPZ-Kids360-Child.apk
           (cd dist && sha256sum *.apk > SHA256SUMS.txt)
           gh release create "$TAG" dist/*.apk dist/SHA256SUMS.txt --target "$GITHUB_SHA" --title "JAPZ Family 360 $NAME" --notes "Android sideload preview. Use the APK for your device role. Android installation confirmation is required." --latest
           echo "Public APK release: $TAG" >> "$GITHUB_STEP_SUMMARY"
