@@ -90,6 +90,18 @@
           },
           "$other": {
             ".validate": false
+          },
+          "entertainment": {
+            ".validate": "newData.isString() && newData.val().length <= 3000"
+          },
+          "available": {
+            ".validate": "newData.isString() && newData.val().length <= 3000"
+          },
+          "blocked": {
+            ".validate": "newData.isString() && newData.val().length <= 3000"
+          },
+          "safezone": {
+            ".validate": "newData.isString() && newData.val().length <= 240"
           }
         }
       }
@@ -108,6 +120,78 @@
           },
           "updatedAt": {
             ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 60000"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
+    "sharedApps": {
+      "$child": {
+        "$parent": {
+          ".read": "(auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous' || (auth != null && auth.uid === $parent && auth.token.email_verified === true)) && root.child('links').child($child).val() === $parent",
+          ".write": "(auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') && (!newData.exists() || (root.child('links').child($child).val() === $parent))",
+          ".validate": "newData.hasChildren(['updatedAt'])",
+          "updatedAt": {
+            ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 60000"
+          },
+          "apps": {
+            "$index": {
+              ".validate": "$index.matches(/^(0|[1-9]|1[0-9])$/) && newData.hasChildren(['name','minutes'])",
+              "name": {
+                ".validate": "newData.isString() && newData.val().length <= 100"
+              },
+              "minutes": {
+                ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1440"
+              },
+              "$other": {
+                ".validate": false
+              }
+            }
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
+    "dailyHistory": {
+      "$child": {
+        "$parent": {
+          ".read": "(auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous' || (auth != null && auth.uid === $parent && auth.token.email_verified === true)) && root.child('links').child($child).val() === $parent",
+          ".write": "(auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') && !newData.exists()",
+          "$day": {
+            ".write": "(auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') && (!newData.exists() || (root.child('links').child($child).val() === $parent))",
+            ".validate": "$day.matches(/^[0-9]{8}$/) && newData.hasChildren(['minutes','updatedAt'])",
+            "minutes": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1440"
+            },
+            "updatedAt": {
+              ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 60000"
+            },
+            "$other": {
+              ".validate": false
+            }
+          }
+        }
+      }
+    },
+    "taskFlow": {
+      "$child": {
+        "$parent": {
+          ".read": "(auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous' || (auth != null && auth.uid === $parent && auth.token.email_verified === true)) && root.child('links').child($child).val() === $parent",
+          ".write": "((auth != null && auth.uid === $parent && auth.token.email_verified === true) && root.child('links').child($child).val() === $parent) || ((auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') && !newData.exists())",
+          ".validate": "newData.hasChildren(['title','done','approved']) && (!newData.child('approved').val() || newData.child('done').val())",
+          "title": {
+            ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 160"
+          },
+          "done": {
+            ".write": "(auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') && root.child('links').child($child).val() === $parent && data.val() === false && newData.val() === true",
+            ".validate": "newData.isBoolean()"
+          },
+          "approved": {
+            ".validate": "newData.isBoolean()"
           },
           "$other": {
             ".validate": false

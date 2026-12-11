@@ -70,7 +70,7 @@ jobs:
           cp app/build/outputs/apk/child/debug/app-child-debug.apk dist/JAPZ-Kids360-Child.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: JAPZ-Family360-V5-preview
+          name: JAPZ-Family360-V6-preview
           path: dist/*.apk
       - name: Prepare update announcement
         shell: bash

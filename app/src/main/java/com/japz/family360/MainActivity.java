@@ -20,7 +20,8 @@ import java.util.*;
 
 public class MainActivity extends Activity {
     private final int gold=0xffe4bd65, white=0xfffaf7ef, dark=0xff111111;
-    private LinearLayout body;
+    private LinearLayout body, root;
+    private int parentTab=0;
     private FirebaseAuth auth;
     private DatabaseReference db;
     private TextView status;
@@ -73,7 +74,7 @@ public class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(dark);
         body=new LinearLayout(this); body.setOrientation(1);
         body.setPadding(dp(20),dp(48),dp(20),dp(36));
-        scroll.addView(body); setContentView(scroll);
+        scroll.addView(body); root=new LinearLayout(this);root.setOrientation(1);root.setBackgroundColor(dark);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(root);
         label("J A P Z   /   F A M I L Y   •   "+BuildConfig.VERSION_NAME,12,gold);
         TextView h=label(BuildConfig.IS_PARENT?"Family 360":"Kids 360",34,white);h.setTypeface(null,Typeface.BOLD);
         label(subtitle,16,white);
@@ -107,7 +108,7 @@ public class MainActivity extends Activity {
         else {if(u==null)childStart();else if(u.isAnonymous())child(u);else {auth.signOut();childStart();}}
     }
     void login(){
-        shell("Parent sign in • V5 preview");
+        shell("Parent sign in • V6 preview");
         EditText email=field("Email address",false);email.setInputType(33);
         EditText password=field("Password",true);
         button("Sign in",()->{if(val(email).isEmpty()||password.length()==0){msg("Enter email and password.");return;}busy=true;auth.signInWithEmailAndPassword(val(email),password.getText().toString()).addOnSuccessListener(x->render()).addOnFailureListener(this::error);});
@@ -185,54 +186,170 @@ public class MainActivity extends Activity {
             }
         }
     }
+    Map<String,String> profiles(FirebaseUser u){
+        Map<String,String> p=new LinkedHashMap<>();
+        try{org.json.JSONObject j=new org.json.JSONObject(getPreferences(0).getString("profiles_"+u.getUid(),"{}"));Iterator<String> it=j.keys();while(it.hasNext()){String id=it.next();if(uidOk(id))p.put(id,j.getString(id));}}catch(Exception ignored){}
+        String old=getPreferences(0).getString("child_"+u.getUid(),"");
+        if(uidOk(old)&&!p.containsKey(old))p.put(old,"Child "+(p.size()+1));
+        return p;
+    }
+    void saveProfiles(FirebaseUser u,Map<String,String> p){
+        getPreferences(0).edit().putString("profiles_"+u.getUid(),new org.json.JSONObject(p).toString()).apply();
+    }
+    void rememberChild(FirebaseUser u,String id){
+        Map<String,String> p=profiles(u);if(!p.containsKey(id)){p.put(id,"Child "+(p.size()+1));saveProfiles(u,p);}
+        getPreferences(0).edit().putString("child_"+u.getUid(),id).apply();
+    }
+    void familyDialog(FirebaseUser u,java.util.function.Consumer<String> connect,Runnable pairing){
+        Map<String,String> p=profiles(u);ArrayList<String> ids=new ArrayList<>(p.keySet());ArrayList<String> names=new ArrayList<>(p.values());names.add("＋ Add a child");
+        new AlertDialog.Builder(this).setTitle("Family • choose child").setItems(names.toArray(new String[0]),(d,i)->{
+            if(i>=ids.size()){pairing.run();return;}String id=ids.get(i);
+            new AlertDialog.Builder(this).setTitle(p.get(id)).setItems(new String[]{"Switch to this child","Rename profile","Remove from this phone"},(q,k)->{
+                if(k==0){connect.accept(id);}
+                else if(k==1){EditText e=dialogField("Child display name",false);e.setText(p.get(id));e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(40)});new AlertDialog.Builder(this).setTitle("Rename child").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Save",(x,z)->{if(!val(e).isEmpty()){p.put(id,val(e));saveProfiles(u,p);render();}}).show();}
+                else {p.remove(id);saveProfiles(u,p);if(id.equals(getPreferences(0).getString("child_"+u.getUid(),"")))getPreferences(0).edit().remove("child_"+u.getUid()).apply();render();}
+            }).show();
+        }).setNegativeButton("Close",null).show();
+    }
+    void nav(FirebaseUser u){
+        LinearLayout row=new LinearLayout(this);row.setOrientation(0);row.setPadding(dp(5),dp(6),dp(5),dp(8));row.setBackgroundColor(0xff1b1b1b);root.addView(row,new LinearLayout.LayoutParams(-1,dp(68)));
+        String[] labels={"Home","History","Tasks","Map","Others"};String[] symbols={"⌂","◷","✓","◎","⋯"};
+        for(int i=0;i<labels.length;i++){final int index=i;LinearLayout cell=new LinearLayout(this);cell.setOrientation(1);cell.setGravity(Gravity.CENTER);
+            TextView icon=cardText(cell,symbols[i],22,i==parentTab?gold:0xff999999,true);icon.setGravity(Gravity.CENTER);icon.setPadding(0,0,0,0);
+            TextView name=cardText(cell,labels[i],11,i==parentTab?gold:0xffaaaaaa,false);name.setGravity(Gravity.CENTER);name.setPadding(0,0,0,0);
+            row.addView(cell,new LinearLayout.LayoutParams(0,-1,1));cell.setContentDescription(labels[i]);cell.setFocusable(true);cell.setOnClickListener(v->{parentTab=index;render();});
+        }
+    }
+    void sectionCard(String title,String description,String action,Runnable run){
+        LinearLayout p=panel();cardText(p,title,18,gold,true);cardText(p,description,14,white,false);
+        TextView link=cardText(p,action+"  ›",14,gold,true);link.setOnClickListener(v->run.run());p.setOnClickListener(v->run.run());
+    }
     void parent(FirebaseUser u){
-        shell("My child");
-        // Keep the identity and settings details off the main dashboard.
-        body.setPadding(dp(16),dp(38),dp(16),dp(20));
-        LinearLayout p=panel();cardText(p,"Today's screen time",15,0xffbbbbbb,false);
-        Ring ring=new Ring();p.addView(ring,new LinearLayout.LayoutParams(-1,dp(205)));
-        TextView stamp=cardText(p,"Connect a child to view reports",13,0xffbbbbbb,false);stamp.setGravity(Gravity.CENTER);
-        TextView summary=cardText(p,"Daily goal not set",14,gold,false);summary.setGravity(Gravity.CENTER);
+        String[] titles={"Family dashboard","Usage history","Tasks & rewards","Family map","Settings"};
+        shell(titles[parentTab]);body.setPadding(dp(16),dp(30),dp(16),dp(18));nav(u);
         final Long[] mins={null},target={null},timestamp={null};final String[] selected={""};
-        Runnable paint=()->{boolean fresh=timestamp[0]!=null&&today(timestamp[0]);ring.update(mins[0],target[0],fresh);
-            stamp.setText(timestamp[0]==null?"No shared report":"Last shared "+new java.text.SimpleDateFormat("dd MMM, HH:mm",Locale.getDefault()).format(new Date(timestamp[0]))+(fresh?"":" • earlier"));
-            if(target[0]==null)summary.setText("Daily goal not set");
-            else if(mins[0]==null||!fresh)summary.setText("Goal: "+duration(target[0])+" • awaiting report");
-            else{long left=target[0]-mins[0];summary.setText(left>0?duration(left)+" remaining":left==0?"Goal reached":duration(-left)+" over goal");}
+        TextView familyName=label("Choose child  ▾",19,gold);familyName.setTypeface(null,Typeface.BOLD);
+        final Ring[] ring={null};final TextView[] stamp={null},summary={null},metric={null};
+        Runnable paint=()->{
+            boolean fresh=timestamp[0]!=null&&today(timestamp[0]);
+            if(ring[0]!=null)ring[0].update(mins[0],target[0],fresh);
+            if(stamp[0]!=null)stamp[0].setText(timestamp[0]==null?"No shared report":"Last shared "+new java.text.SimpleDateFormat("dd MMM, HH:mm",Locale.getDefault()).format(new Date(timestamp[0]))+(fresh?"":" • earlier"));
+            if(summary[0]!=null){if(target[0]==null)summary[0].setText("Daily goal not set");else if(mins[0]==null||!fresh)summary[0].setText("Goal: "+duration(target[0])+" • awaiting report");else{long left=target[0]-mins[0];summary[0].setText(left>0?duration(left)+" remaining":left==0?"Goal reached":duration(-left)+" over goal");}}
+            if(metric[0]!=null)metric[0].setText(mins[0]==null?"No shared report":duration(mins[0])+(fresh?" today":" • earlier"));
         };
         java.util.function.Consumer<String> connect=id->{
             if(!uidOk(id)){msg("Invalid child ID.");return;}
             clearWatch();selected[0]="";mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Checking family connection…");
             watch(db.child("links").child(id),link->{
-                if(!u.getUid().equals(link.getValue(String.class))){selected[0]="";mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Child not linked.");return;}
+                if(!u.getUid().equals(link.getValue(String.class))){selected[0]="";familyName.setText("Choose child  ▾");mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Child not linked.");return;}
                 if(id.equals(selected[0]))return;
-                selected[0]=id;msg("Child linked • live reports");getPreferences(0).edit().putString("child_"+u.getUid(),id).apply();
-                watch(db.child("status").child(id),data->{if(!id.equals(selected[0]))return;mins[0]=data.child("minutes").getValue(Long.class);timestamp[0]=data.child("updatedAt").getValue(Long.class);paint.run();},()->{mins[0]=null;timestamp[0]=null;paint.run();});
-                watch(db.child("goals").child(id),data->{if(id.equals(selected[0])){target[0]=data.getValue(Long.class);paint.run();}},()->{target[0]=null;paint.run();});
-            },()->{selected[0]="";mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Link unavailable or removed");});
+                selected[0]=id;rememberChild(u,id);familyName.setText(profiles(u).get(id)+"  ▾");msg("Child linked • shared reports");
+                watch(db.child("status").child(id),data->{if(!id.equals(selected[0]))return;mins[0]=data.child("minutes").getValue(Long.class);timestamp[0]=data.child("updatedAt").getValue(Long.class);paint.run();},()->{if(id.equals(selected[0])){mins[0]=null;timestamp[0]=null;paint.run();}});
+                watch(db.child("goals").child(id),data->{if(id.equals(selected[0])){target[0]=data.getValue(Long.class);paint.run();}},()->{if(id.equals(selected[0])){target[0]=null;paint.run();}});
+            },()->{selected[0]="";familyName.setText("Choose child  ▾");mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Link unavailable or removed");});
         };
         Runnable pairing=()->parentPairDialog(u,connect);
-        button("＋ Connect child",pairing);
-        String[] names={"App restrictions","Location","App limits","Bedtime","School mode","Usage reports","Tasks","Rewards"};
-        Runnable[] actions={
-            ()->planDialog(u,selected[0],"restrictions","App restrictions","Apps to avoid (family agreement, not blocked)"),
-            ()->parentLocation(u,selected[0]),
-            ()->goalDialog(selected[0],target[0]),
-            ()->planDialog(u,selected[0],"bedtime","Bedtime","Bedtime schedule (reminder only)"),
-            ()->planDialog(u,selected[0],"school","School mode","School schedule (reminder only)"),
-            ()->new AlertDialog.Builder(this).setTitle("Usage report").setMessage(mins[0]==null?"No report has been shared yet.":duration(mins[0])+"\n"+stamp.getText()+"\nAggregate screen time; individual app usage stays on the child device.").setPositiveButton("Close",null).show(),
-            ()->planDialog(u,selected[0],"task","Tasks","Assign one task or homework reminder"),
-            ()->planDialog(u,selected[0],"reward","Rewards","Reward message or agreed bonus time (not enforced)")
-        };
-        tiles(names,actions);
-        button("Settings",()->new AlertDialog.Builder(this).setTitle("Family settings").setItems(new String[]{"Pair a child using code","Connect using existing child ID","Show my parent ID","Check for updates","Sign out"},(d,i)->{
-            if(i==0)pairing.run();else if(i==1){EditText e=dialogField("Existing child ID",false);new AlertDialog.Builder(this).setTitle("Existing connection").setView(e).setPositiveButton("Connect",(q,k)->connect.accept(val(e))).setNegativeButton("Cancel",null).show();}
-            else if(i==2)new AlertDialog.Builder(this).setTitle("Parent ID").setMessage(u.getUid()).setPositiveButton("Copy",(q,k)->copy("Parent ID",u.getUid())).setNegativeButton("Close",null).show();
-            else if(i==3)checkForUpdate(true);else{auth.signOut();render();}
-        }).show());
-        label("Family plans are reminders, not device-wide restrictions.",12,0xff999999);
+        familyName.setOnClickListener(v->familyDialog(u,connect,pairing));
+        if(parentTab==0){
+            LinearLayout p=panel();cardText(p,"Today's screen time",15,0xffbbbbbb,false);ring[0]=new Ring();p.addView(ring[0],new LinearLayout.LayoutParams(-1,dp(190)));
+            stamp[0]=cardText(p,"Connect a child to view reports",13,0xffbbbbbb,false);stamp[0].setGravity(Gravity.CENTER);
+            summary[0]=cardText(p,"Daily goal not set",14,gold,false);summary[0].setGravity(Gravity.CENTER);
+            sectionCard("Entertainment limit","Set a daily time goal and choose entertainment apps. Advisory only.","Edit goal and apps",()->new AlertDialog.Builder(this).setTitle("Entertainment settings").setItems(new String[]{"Daily total goal","Entertainment app list"},(d,i)->{if(i==0)goalDialog(selected[0],target[0]);else appCategories(u,selected[0],0);}).show());
+            sectionCard("Always available","Choose apps agreed to remain available. Android access is not changed.","Manage apps",()->appCategories(u,selected[0],1));
+            sectionCard("Always blocked","Agree which apps to avoid. No device-wide blocking yet.","Manage apps",()->appCategories(u,selected[0],2));
+            String[] names={"Bedtime","School mode"};Runnable[] actions={()->planDialog(u,selected[0],"bedtime","Bedtime","Bedtime schedule (reminder only)"),()->planDialog(u,selected[0],"school","School mode","School schedule (reminder only)")};tiles(names,actions);
+            button("＋ Connect child",pairing);
+        }else if(parentTab==1){
+            LinearLayout p=panel();cardText(p,"Latest screen-time report",14,gold,true);metric[0]=cardText(p,"No shared report",30,white,true);
+            stamp[0]=cardText(p,"",13,0xffbbbbbb,false);
+            button("Daily history • last 7 days",()->showHistory(u,selected[0]));
+            button("Individual app usage",()->appCategories(u,selected[0],-1));
+            label("Reports are shared explicitly by the child. Dates follow the child device's local day.",13,0xffaaaaaa);
+        }else if(parentTab==2){
+            sectionCard("Assigned task","Send one task or homework reminder and review the child's completion request.","Manage task",()->taskPanel(u,selected[0]));
+            sectionCard("Rewards","Send a reward message or agreed extra time. No automatic access change.","Edit reward",()->planDialog(u,selected[0],"reward","Rewards","Reward or agreed bonus time"));
+            sectionCard("Learning & activity","Create your own reading, maths, exercise or other activity task.","Assign activity",()->taskPanel(u,selected[0]));
+        }else if(parentTab==3){
+            sectionCard("Last shared location","View a location the child chose to share. No background tracking.","Open location",()->parentLocation(u,selected[0]));
+            sectionCard("Home / safe-zone label","Save an agreed home or school name. Geofence alerts are not implemented.","Edit place name",()->planDialog(u,selected[0],"safezone","Home / school","Place name only, no automatic arrival alerts"));
+        }else{
+            button("Family management",()->familyDialog(u,connect,pairing));button("＋ Add child",pairing);
+            button("Connect using existing child ID",()->{EditText e=dialogField("Existing child ID",false);new AlertDialog.Builder(this).setTitle("Existing connection").setView(e).setPositiveButton("Connect",(q,k)->connect.accept(val(e))).setNegativeButton("Cancel",null).show();});
+            button("My account",()->new AlertDialog.Builder(this).setTitle("My account").setMessage("Verified email: "+u.getEmail()+"\nVersion: "+BuildConfig.VERSION_NAME).setPositiveButton("Close",null).show());
+            button("Share app",()->{Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_TEXT,"JAPZ Family 360: https://github.com/japsharis/JAPZ-Family-360/releases");startActivity(Intent.createChooser(i,"Share JAPZ Family 360"));});
+            button("Check for updates",()->checkForUpdate(true));button("Sign out",()->{auth.signOut();render();});
+        }
         String saved=getPreferences(0).getString("child_"+u.getUid(),"");if(uidOk(saved))connect.accept(saved);
         if(!pendingCode.isEmpty())pairing.run();else if(!waitingCode.isEmpty())watchParentInvite(u,waitingCode,connect);
+    }
+    String dayKey(){return new java.text.SimpleDateFormat("yyyyMMdd",Locale.US).format(new Date());}
+    void showHistory(FirebaseUser u,String id){
+        if(!uidOk(id)){msg("Connect a child first.");return;}
+        db.child("dailyHistory").child(id).child(u.getUid()).orderByKey().limitToLast(7).get().addOnSuccessListener(s->{
+            if(!active)return;StringBuilder out=new StringBuilder();for(DataSnapshot day:s.getChildren()){Long m=day.child("minutes").getValue(Long.class);if(m!=null)out.append(day.getKey()).append("  •  ").append(duration(m)).append("\n");}
+            new AlertDialog.Builder(this).setTitle("Daily screen-time history").setMessage(out.length()==0?"No history yet. The child can share today's report.":out.toString()).setPositiveButton("Close",null).show();
+        }).addOnFailureListener(this::error);
+    }
+    void appCategories(FirebaseUser u,String id,int initial){
+        if(!uidOk(id)){msg("Connect a child first.");return;}
+        DatabaseReference plan=db.child("familyPlans").child(id).child(u.getUid());
+        db.child("sharedApps").child(id).child(u.getUid()).get().addOnSuccessListener(data->plan.get().addOnSuccessListener(config->{
+            if(!active)return;ArrayList<String> apps=new ArrayList<>();HashMap<String,Long> usage=new HashMap<>();
+            for(DataSnapshot item:data.child("apps").getChildren()){String n=item.child("name").getValue(String.class);Long min=item.child("minutes").getValue(Long.class);if(n!=null&&min!=null&&!usage.containsKey(n)){apps.add(n);usage.put(n,min);}}
+            HashMap<String,Integer> cat=new HashMap<>();String[] fields={"entertainment","available","blocked"};String[] titles={"Entertainment","Always available","Always blocked"};
+            for(int i=0;i<3;i++){String saved=config.child(fields[i]).getValue(String.class);if(saved!=null)for(String name:saved.split("\n"))if(!name.isEmpty()){cat.put(name,i);if(!apps.contains(name))apps.add(name);}}
+            Collections.sort(apps,String.CASE_INSENSITIVE_ORDER);
+            LinearLayout layout=new LinearLayout(this);layout.setOrientation(1);layout.setPadding(dp(16),dp(5),dp(16),dp(8));
+            EditText search=dialogField("Search apps",false);layout.addView(search);
+            Spinner filter=new Spinner(this);ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"All shared apps","Entertainment","Always available","Always blocked"});filter.setAdapter(adapter);layout.addView(filter);filter.setSelection(initial<0?0:initial+1);
+            ListView list=new ListView(this);layout.addView(list,new LinearLayout.LayoutParams(-1,dp(300)));
+            ArrayList<String> visible=new ArrayList<>();ArrayAdapter<String> rows=new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,new ArrayList<>());list.setAdapter(rows);
+            Runnable refresh=()->{visible.clear();rows.clear();String q=val(search).toLowerCase(Locale.ROOT);int f=filter.getSelectedItemPosition()-1;for(String name:apps){int c=cat.getOrDefault(name,-1);if((f<0||f==c)&&name.toLowerCase(Locale.ROOT).contains(q)){visible.add(name);rows.add(name+"   •   "+(usage.containsKey(name)?duration(usage.get(name)):"No usage shared")+"\n"+(c<0?"Unassigned":titles[c]));}}rows.notifyDataSetChanged();};
+            search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence t,int st,int c,int a){}public void onTextChanged(CharSequence t,int st,int before,int count){refresh.run();}public void afterTextChanged(android.text.Editable e){}});
+            filter.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(android.widget.AdapterView<?> p,View v,int i,long id2){refresh.run();}public void onNothingSelected(android.widget.AdapterView<?> p){}});
+            list.setOnItemClickListener((par,v,pos,rowId)->{String name=visible.get(pos);new AlertDialog.Builder(this).setTitle(name).setItems(new String[]{"Entertainment","Always available","Always blocked (advisory)","Unassigned"},(d,k)->{if(k==3)cat.remove(name);else cat.put(name,k);refresh.run();}).show();});
+            TextView explanation=new TextView(this);explanation.setText("Categories are family agreements only. Ask the child to share app usage if the list is empty.");explanation.setTextColor(0xffbbbbbb);layout.addView(explanation);refresh.run();
+            new AlertDialog.Builder(this).setTitle("App categories & usage").setView(layout).setNegativeButton("Close",null).setPositiveButton("Save categories",(d,i)->{
+                Map<String,Object> changes=new HashMap<>();for(int k=0;k<3;k++){ArrayList<String> group=new ArrayList<>();for(String app:apps)if(cat.getOrDefault(app,-1)==k)group.add(app);String v=android.text.TextUtils.join("\n",group);if(v.length()>3000){msg("Category too long. Select fewer apps.");return;}changes.put(fields[k],v.isEmpty()?null:v);}plan.updateChildren(changes).addOnSuccessListener(x->msg("App categories saved (advisory).")).addOnFailureListener(this::error);
+            }).show();
+        }).addOnFailureListener(this::error)).addOnFailureListener(this::error);
+    }
+    void taskPanel(FirebaseUser u,String id){
+        if(!uidOk(id)){msg("Connect a child first.");return;}
+        DatabaseReference ref=db.child("taskFlow").child(id).child(u.getUid());
+        ref.get().addOnSuccessListener(s->{if(!active)return;String text=s.child("title").getValue(String.class);Boolean done=s.child("done").getValue(Boolean.class),approved=s.child("approved").getValue(Boolean.class);
+            String state=Boolean.TRUE.equals(approved)?"Approved":Boolean.TRUE.equals(done)?"Awaiting parent review":"Assigned";
+            EditText e=dialogField("Task title",false);e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(160)});if(text!=null)e.setText(text);
+            AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle("Family task").setMessage(text==null?"Assign a new task":state).setView(e).setNegativeButton("Close",null).setPositiveButton("Assign / reset",(d,i)->{String v=val(e);if(v.isEmpty())return;Map<String,Object> m=new HashMap<>();m.put("title",v);m.put("done",false);m.put("approved",false);ref.setValue(m).addOnSuccessListener(x->msg("Task assigned.")).addOnFailureListener(this::error);});
+            if(Boolean.TRUE.equals(done)&&!Boolean.TRUE.equals(approved))b.setNeutralButton("Approve",(d,i)->ref.child("approved").setValue(true).addOnSuccessListener(x->msg("Task approved.")).addOnFailureListener(this::error));
+            b.show();
+        }).addOnFailureListener(this::error);
+    }
+    void childTask(String id){
+        if(!uidOk(childParent)){msg("Link a parent first.");return;}
+        DatabaseReference ref=db.child("taskFlow").child(id).child(childParent);
+        ref.get().addOnSuccessListener(s->{if(!active)return;String title=s.child("title").getValue(String.class);if(title==null){msg("No task assigned.");return;}
+            boolean done=Boolean.TRUE.equals(s.child("done").getValue(Boolean.class));boolean approved=Boolean.TRUE.equals(s.child("approved").getValue(Boolean.class));
+            AlertDialog.Builder b=new AlertDialog.Builder(this).setTitle("My task").setMessage(title+"\n\n"+(approved?"Approved":done?"Waiting for review":"Assigned")).setNegativeButton("Close",null);
+            if(!done)b.setPositiveButton("Mark complete",(d,i)->ref.child("done").setValue(true).addOnSuccessListener(x->msg("Completion sent to parent.")).addOnFailureListener(this::error));b.show();
+        }).addOnFailureListener(this::error);
+    }
+    void shareDetailedUsage(String id){
+        if(!uidOk(childParent)){msg("Link a parent first.");return;}Integer total=minutes();if(total==null)return;String parent=childParent;
+        new AlertDialog.Builder(this).setTitle("Share app usage?").setMessage("Send today's top 20 app names and time spent, and today's total, to your linked parent. No messages or current activity are shared. You can erase the report.").setNegativeButton("Cancel",null).setPositiveButton("Share",(d,i)->{
+            if(!active||!parent.equals(childParent))return;
+            Calendar c=Calendar.getInstance();c.set(Calendar.HOUR_OF_DAY,0);c.set(Calendar.MINUTE,0);c.set(Calendar.SECOND,0);c.set(Calendar.MILLISECOND,0);
+            UsageStatsManager mgr=(UsageStatsManager)getSystemService(USAGE_STATS_SERVICE);Map<String,UsageStats> raw=mgr.queryAndAggregateUsageStats(c.getTimeInMillis(),System.currentTimeMillis());if(raw==null){msg("Usage data unavailable.");return;}
+            ArrayList<UsageStats> list=new ArrayList<>(raw.values());list.sort((x,y)->Long.compare(y.getTotalTimeInForeground(),x.getTotalTimeInForeground()));
+            Map<String,Object> apps=new HashMap<>();int index=0;
+            for(UsageStats item:list){long min=item.getTotalTimeInForeground()/60000;if(min<1||index>=20)break;String n=item.getPackageName();try{n=getPackageManager().getApplicationLabel(getPackageManager().getApplicationInfo(n,0)).toString();}catch(Exception ignored){}n=n.replace('\n',' ').replace('\r',' ');if(n.length()>100)n=n.substring(0,100);Map<String,Object> entry=new HashMap<>();entry.put("name",n);entry.put("minutes",Math.min(1440,min));apps.put(String.valueOf(index++),entry);}
+            Map<String,Object> v=new HashMap<>();v.put("updatedAt",ServerValue.TIMESTAMP);v.put("apps",apps);Map<String,Object> daily=new HashMap<>();daily.put("minutes",total);daily.put("updatedAt",ServerValue.TIMESTAMP);
+            Map<String,Object> changes=new HashMap<>();changes.put("sharedApps/"+id+"/"+parent,v);changes.put("dailyHistory/"+id+"/"+parent+"/"+dayKey(),daily);
+            db.updateChildren(changes).addOnSuccessListener(x->msg("App usage and daily history shared.")).addOnFailureListener(this::error);
+        }).show();
+    }
+    void clearExtras(Map<String,Object> changes,String id,String parent){
+        if(uidOk(parent))for(String key:new String[]{"sharedApps","dailyHistory","taskFlow"})changes.put(key+"/"+id+"/"+parent,null);
     }
     EditText dialogField(String hint,boolean number){
         EditText e=new EditText(this);e.setHint(hint);e.setTextColor(white);e.setHintTextColor(0xffaaaaaa);e.setPadding(dp(20),dp(12),dp(20),dp(12));e.setSingleLine(true);
@@ -299,7 +416,7 @@ public class MainActivity extends Activity {
                     if(System.currentTimeMillis()>=childCodeExpiry){msg("Invitation expired.");return;}
                     autoShare=false;handler.removeCallbacks(tick);
                     Map<String,Object> changes=new HashMap<>();changes.put("links/"+u.getUid(),parent);changes.put("status/"+u.getUid(),null);changes.put("goals/"+u.getUid(),null);changes.put("pairCodes/"+code+"/accepted",true);
-                    if(uidOk(childParent)){changes.put("familyPlans/"+u.getUid()+"/"+childParent,null);changes.put("familyLocations/"+u.getUid()+"/"+childParent,null);}
+                    if(uidOk(childParent)){changes.put("familyPlans/"+u.getUid()+"/"+childParent,null);changes.put("familyLocations/"+u.getUid()+"/"+childParent,null);clearExtras(changes,u.getUid(),childParent);}
                     db.updateChildren(changes).addOnSuccessListener(x->{childCode="";render();msg("Family connected.");}).addOnFailureListener(MainActivity.this::error);
                 }).setOnCancelListener(d->{childCode="";db.child("pairCodes").child(code).removeValue();display.setText("Invitation cancelled");}).show();
             }
@@ -308,7 +425,7 @@ public class MainActivity extends Activity {
     }
     void childPlan(String id){
         if(!uidOk(childParent)){msg("Link a parent first.");return;}
-        db.child("familyPlans").child(id).child(childParent).get().addOnSuccessListener(s->{if(!active)return;StringBuilder t=new StringBuilder();String[] keys={"restrictions","bedtime","school","task","reward"};String[] labels={"Apps to avoid","Bedtime","School","Task","Reward"};for(int i=0;i<keys.length;i++){String v=s.child(keys[i]).getValue(String.class);if(v!=null)t.append(labels[i]).append(": ").append(v).append("\n\n");}
+        db.child("familyPlans").child(id).child(childParent).get().addOnSuccessListener(s->{if(!active)return;StringBuilder t=new StringBuilder();String[] keys={"restrictions","bedtime","school","task","reward","entertainment","available","blocked","safezone"};String[] labels={"Apps to avoid","Bedtime","School","Task","Reward","Entertainment apps","Always available (agreement)","Always blocked (agreement)","Home / school name"};for(int i=0;i<keys.length;i++){String v=s.child(keys[i]).getValue(String.class);if(v!=null)t.append(labels[i]).append(": ").append(v).append("\n\n");}
             new AlertDialog.Builder(this).setTitle("My family plan").setMessage(t.length()==0?"No reminders yet.":t.toString()).setPositiveButton("Close",null).show();
         }).addOnFailureListener(this::error);
     }
@@ -369,10 +486,13 @@ public class MainActivity extends Activity {
             new AlertDialog.Builder(this).setTitle("Enable visible automatic sharing?").setMessage("While this app is open, share only total screen-time minutes with your linked parent every minute. No app names or location are sent. Leaving this app stops sharing.").setNegativeButton("Cancel",(d,w)->automatic.setChecked(false)).setOnCancelListener(d->automatic.setChecked(false)).setPositiveButton("Enable",(d,w)->{if(active&&automatic.isChecked()){autoShare=true;handler.post(tick);msg("Automatic sharing is on while this app is open.");}}).show();
         });
         watch(db.child("links").child(id),s->{childParent=s.exists()?s.getValue(String.class):"";if(childParent==null)childParent="";linked.setText(s.exists()?"Parent linked":"Not linked");automatic.setEnabled(s.exists());if(!s.exists())automatic.setChecked(false);},()->{childParent="";linked.setText("Connection unavailable");automatic.setChecked(false);automatic.setEnabled(false);});
-        button("Link parent",()->{String pId=val(parent);if(!uidOk(pId)||pId.equals(id)){msg("Enter a valid parent ID.");return;}new AlertDialog.Builder(this).setTitle("Link this parent?").setMessage("Confirm the ID belongs to your parent. Relinking removes the previous report and goal.").setNegativeButton("Cancel",null).setPositiveButton("Link",(d,w)->{automatic.setChecked(false);Map<String,Object> updates=new HashMap<>();updates.put("links/"+id,pId);updates.put("status/"+id,null);updates.put("goals/"+id,null);if(uidOk(childParent)){updates.put("familyPlans/"+id+"/"+childParent,null);updates.put("familyLocations/"+id+"/"+childParent,null);}db.updateChildren(updates).addOnSuccessListener(x->render()).addOnFailureListener(this::error);}).show();});
+        button("Link parent",()->{String pId=val(parent);if(!uidOk(pId)||pId.equals(id)){msg("Enter a valid parent ID.");return;}new AlertDialog.Builder(this).setTitle("Link this parent?").setMessage("Confirm the ID belongs to your parent. Relinking removes the previous report and goal.").setNegativeButton("Cancel",null).setPositiveButton("Link",(d,w)->{automatic.setChecked(false);Map<String,Object> updates=new HashMap<>();updates.put("links/"+id,pId);updates.put("status/"+id,null);updates.put("goals/"+id,null);if(uidOk(childParent)){updates.put("familyPlans/"+id+"/"+childParent,null);updates.put("familyLocations/"+id+"/"+childParent,null);clearExtras(updates,id,childParent);}db.updateChildren(updates).addOnSuccessListener(x->render()).addOnFailureListener(this::error);}).show();});
         button("Share today's minutes once",()->{Integer m=minutes();if(m==null)return;measured[0]=m;paint.run();new AlertDialog.Builder(this).setTitle("Share "+m+" minutes?").setMessage("Only total minutes and report time go to your linked parent.").setNegativeButton("Cancel",null).setPositiveButton("Share",(d,w)->shareNow(id,true)).show();});
         button("Unlink and erase shared report",()->new AlertDialog.Builder(this).setTitle("Unlink parent?").setMessage("Stop sharing and remove the existing report and goal.").setNegativeButton("Cancel",null).setPositiveButton("Unlink",(d,w)->{automatic.setChecked(false);Map<String,Object> updates=new HashMap<>();updates.put("links/"+id,null);updates.put("status/"+id,null);updates.put("goals/"+id,null);db.updateChildren(updates).addOnSuccessListener(x->render()).addOnFailureListener(this::error);}).show());
         button("My family plan",()->childPlan(id));
+        button("My assigned task",()->childTask(id));
+        button("Share app usage & daily history",()->shareDetailedUsage(id));
+        button("Erase shared app usage & history",()->{if(uidOk(childParent)){Map<String,Object> changes=new HashMap<>();changes.put("sharedApps/"+id+"/"+childParent,null);changes.put("dailyHistory/"+id+"/"+childParent,null);db.updateChildren(changes).addOnSuccessListener(x->msg("Shared details erased.")).addOnFailureListener(this::error);}});
         button("Share current location",()->requestLocation());
         button("Erase shared location",()->{if(uidOk(childParent))db.child("familyLocations").child(id).child(childParent).removeValue().addOnSuccessListener(x->msg("Shared location erased.")).addOnFailureListener(this::error);});
         label("Daily goals do not block apps. Automatic sharing is off whenever you reopen this screen.",13,0xffbbbbbb);
