@@ -182,7 +182,7 @@
         "$parent": {
           ".read": "(auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous' || (auth != null && auth.uid === $parent && auth.token.email_verified === true)) && root.child('links').child($child).val() === $parent",
           ".write": "((auth != null && auth.uid === $parent && auth.token.email_verified === true) && root.child('links').child($child).val() === $parent) || ((auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') && !newData.exists())",
-          ".validate": "newData.hasChildren(['title','done','approved']) && (!newData.child('approved').val() || newData.child('done').val())",
+          ".validate": "newData.hasChildren(['title','done','approved']) && (newData.child('approved').val() === false || newData.child('done').val() === true)",
           "title": {
             ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 160"
           },
