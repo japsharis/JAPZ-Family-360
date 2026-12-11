@@ -1,6 +1,11 @@
 name: Build Android preview
 on:
   workflow_dispatch:
+    inputs:
+      publish_tested_release:
+        description: 'Publish signed update after both apps and device controls have been tested'
+        type: boolean
+        default: false
   push:
     paths:
       - 'app/**'
@@ -98,7 +103,7 @@ jobs:
               f.write("## Firebase update announcement\nAfter confirming the build and testing, set the appUpdates node to:\n```json\n" + json.dumps(metadata, indent=2) + "\n```\n")
           PY
       - name: Publish public APK release
-        if: github.ref == 'refs/heads/main' && vars.JAPZ_RELEASE_APPROVED == 'true'
+        if: github.ref == 'refs/heads/main' && (vars.JAPZ_RELEASE_APPROVED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.publish_tested_release == true))
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
