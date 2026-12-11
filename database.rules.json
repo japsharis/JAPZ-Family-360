@@ -362,6 +362,36 @@
           }
         }
       }
+    },
+    "liveLocations": {
+      "$child": {
+        "$parent": {
+          ".read": "(auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous' || (auth != null && auth.uid === $parent && auth.token.email_verified === true)) && root.child('links').child($child).val() === $parent",
+          ".write": "(auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') && (!newData.exists() || (root.child('links').child($child).val() === $parent))",
+          ".validate": "newData.hasChildren(['lat','lon','accuracy','updatedAt','fixAt','expiresAt'])",
+          "lat": {
+            ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90"
+          },
+          "lon": {
+            ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180"
+          },
+          "accuracy": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100000"
+          },
+          "updatedAt": {
+            ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 60000"
+          },
+          "fixAt": {
+            ".validate": "newData.isNumber() && newData.val() <= now + 10000 && newData.val() >= now - 120000"
+          },
+          "expiresAt": {
+            ".validate": "newData.isNumber() && newData.val() > now && newData.val() <= now + 3660000"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
     }
   }
 }

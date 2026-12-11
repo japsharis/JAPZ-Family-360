@@ -37,6 +37,8 @@ public class MainActivity extends Activity {
     private ValueEventListener inviteListener;
     private String locationParent="";
     private boolean locationBusy=false;
+    private String liveShareParent="";
+    private Dialog liveLocationDialog;
 
     private UpdateController updater;
     void checkForUpdate(boolean manual){if(updater!=null)updater.check(manual);}
@@ -51,7 +53,7 @@ public class MainActivity extends Activity {
         watchedRefs.add(ref);watchedListeners.add(l);ref.addValueEventListener(l);
     }
     @Override protected void onStart(){super.onStart();active=true;render();checkForUpdate(false);}
-    @Override protected void onStop(){active=false;stopParentLinkWatch();stopInviteWatch();if(updater!=null)updater.stop();autoShare=false;handler.removeCallbacks(tick);clearWatch();super.onStop();}
+    @Override protected void onStop(){active=false;if(liveLocationDialog!=null){liveLocationDialog.dismiss();liveLocationDialog=null;}stopParentLinkWatch();stopInviteWatch();if(updater!=null)updater.stop();autoShare=false;handler.removeCallbacks(tick);clearWatch();super.onStop();}
     @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);if(updater!=null)updater.stop();clearWatch();super.onDestroy();}
 
     @Override public void onCreate(Bundle b) {
@@ -270,7 +272,8 @@ public class MainActivity extends Activity {
             LinearLayout p=panel();cardText(p,"◷  Today's screen time",15,0xffd9d2c2,true);
             metric[0]=cardText(p,"—",30,white,true);usageBar[0]=progress(p);summary[0]=cardText(p,"Daily limit not set",13,gold,false);stamp[0]=cardText(p,"Waiting for child report",11,0xffbbbbbb,false);
             limits[0]=new DailyLimitPanel(u);body.addView(limits[0]);
-            sectionCard("Installed apps","Manage apps, usage and restrictions.","Manage apps",()->installedApps(u,selected[0]));
+            sectionCard("Installed apps","Manage controllable apps, usage and restrictions.","Manage apps",()->installedApps(u,selected[0]));
+            sectionCard("Live location","View an active location-sharing session.","Open map",()->parentLocation(u,selected[0]));
             sectionCard("Child protection PIN","Manage protection for sensitive in-app settings.","Manage PIN",()->parentPin(u,selected[0]));
             sectionCard("Device controls","Brightness, media volume, screen lock and limits.","Open controls",()->{parentTab=5;render();});
             sectionCard("Control status","Last child service report.","View status",()->controlStatus(u,selected[0]));
@@ -288,7 +291,7 @@ public class MainActivity extends Activity {
             sectionCard("Rewards","Send a reward message or agreed extra time. No automatic access change.","Edit reward",()->planDialog(u,selected[0],"reward","Rewards","Reward or agreed bonus time"));
             sectionCard("Learning & activity","Create your own reading, maths, exercise or other activity task.","Assign activity",()->taskPanel(u,selected[0]));
         }else if(parentTab==3){
-            sectionCard("Last shared location","View a location the child chose to share. No background tracking.","Open location",()->parentLocation(u,selected[0]));
+            sectionCard("Live location","View current location during an approved sharing session.","Open live location",()->parentLocation(u,selected[0]));
             sectionCard("Home / safe-zone label","Save an agreed home or school name. Geofence alerts are not implemented.","Edit place name",()->planDialog(u,selected[0],"safezone","Home / school","Place name only, no automatic arrival alerts"));
         }else{
             button("Tasks & rewards",()->{parentTab=2;render();});button("Family map",()->{parentTab=3;render();});button("Family management",()->familyDialog(u,connect,pairing));button("＋ Add child",pairing);
@@ -369,7 +372,7 @@ public class MainActivity extends Activity {
         }).show();
     }
     void clearExtras(Map<String,Object> changes,String id,String parent){
-        if(uidOk(parent))for(String key:new String[]{"sharedApps","dailyHistory","taskFlow","controls","controlReports","installedApps","parentPins"})changes.put(key+"/"+id+"/"+parent,null);
+        if(uidOk(parent))for(String key:new String[]{"sharedApps","dailyHistory","taskFlow","controls","controlReports","installedApps","parentPins","liveLocations"})changes.put(key+"/"+id+"/"+parent,null);
     }
     EditText dialogField(String hint,boolean number){
         EditText e=new EditText(this);e.setHint(hint);e.setTextColor(white);e.setHintTextColor(0xffaaaaaa);e.setPadding(dp(20),dp(12),dp(20),dp(12));e.setSingleLine(true);
@@ -391,12 +394,53 @@ public class MainActivity extends Activity {
     }
     void parentLocation(FirebaseUser u,String id){
         if(!uidOk(id)){msg("Connect a child first.");return;}
-        db.child("familyLocations").child(id).child(u.getUid()).get().addOnSuccessListener(s->{
-            if(!active)return;Double lat=s.child("lat").getValue(Double.class),lon=s.child("lon").getValue(Double.class);Long ts=s.child("updatedAt").getValue(Long.class);
-            if(lat==null||lon==null||ts==null){new AlertDialog.Builder(this).setTitle("Location").setMessage("No location shared. Ask the child to open the child app and choose Share current location.").setPositiveButton("Close",null).show();return;}
-            new AlertDialog.Builder(this).setTitle("Last shared location").setMessage(new Date(ts).toString()+"\nOne-time location, not live tracking.").setNegativeButton("Close",null).setPositiveButton("Open map",(d,i)->{try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("geo:"+lat+","+lon+"?q="+lat+","+lon)));}catch(Exception e){msg("No map app available.");}}).show();
-        }).addOnFailureListener(this::error);
+        if(liveLocationDialog!=null)liveLocationDialog.dismiss();
+        LinearLayout layout=appsSurface();appsHeader(layout,"Live location","Shared by the linked child");
+        LinearLayout stateCard=nestedCard(layout);TextView state=cardText(stateCard,"Connecting…",20,gold,true);
+        TextView details=cardText(stateCard,"Waiting for an approved sharing session.",14,white,false);
+        TextView coordinates=cardText(stateCard,"",13,0xffc8c3b8,false);
+        final DataSnapshot[] latest={null};final boolean[] online={false};
+        final Button[] map={null};final Dialog[] dialog={null};Handler ui=new Handler(Looper.getMainLooper());
+        Runnable paint=()->{
+            if(dialog[0]==null||!dialog[0].isShowing())return;
+            DataSnapshot d=latest[0];Long ts=d==null?null:d.child("updatedAt").getValue(Long.class),until=d==null?null:d.child("expiresAt").getValue(Long.class),fix=d==null?null:d.child("fixAt").getValue(Long.class);
+            Double lat=d==null?null:d.child("lat").getValue(Double.class),lon=d==null?null:d.child("lon").getValue(Double.class),acc=d==null?null:d.child("accuracy").getValue(Double.class);
+            long now=System.currentTimeMillis();boolean current=online[0]&&until!=null&&until>now&&ts!=null&&fix!=null&&now-ts<90000L&&now-fix<120000L&&lat!=null&&lon!=null;
+            state.setText(current?"● Live sharing":!online[0]?"Offline":until!=null&&until>now?"Waiting for fresh GPS":"Not sharing");
+            state.setTextColor(current?0xff87d6a4:gold);map[0].setEnabled(current);
+            details.setText(current?"Updated "+Math.max(0,(now-ts)/1000)+" seconds ago\nAccuracy: approximately "+(acc==null?"unknown":Math.round(acc)+" m")+"\nSession ends at "+new java.text.SimpleDateFormat("HH:mm",Locale.getDefault()).format(new Date(until)):"Ask the child to start a live location session in Kids 360. Old or offline positions are not displayed as live.");
+            coordinates.setText(current?String.format(Locale.US,"%.5f, %.5f",lat,lon):"");
+        };
+        map[0]=appsAction("Open current position in Maps",true,()->{DataSnapshot d=latest[0];if(d==null||!map[0].isEnabled())return;Long t=d.child("updatedAt").getValue(Long.class),e=d.child("expiresAt").getValue(Long.class);if(!online[0]||t==null||e==null||System.currentTimeMillis()-t>=90000||System.currentTimeMillis()>=e){paint.run();return;}Double lat=d.child("lat").getValue(Double.class),lon=d.child("lon").getValue(Double.class);if(lat==null||lon==null)return;try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("geo:"+lat+","+lon+"?q="+lat+","+lon)));}catch(Exception ex){msg("No compatible map app installed.");}});
+        map[0].setEnabled(false);layout.addView(map[0],new LinearLayout.LayoutParams(-1,dp(46)));
+        cardText(layout,"Location updates here automatically. The external map opens the latest position, not a continuously moving marker.",12,0xffc8c3b8,false);
+        Button close=appsAction("Close",false,()->dialog[0].dismiss());layout.addView(close,new LinearLayout.LayoutParams(-1,dp(44)));
+        DatabaseReference ref=db.child("liveLocations").child(id).child(u.getUid()),connection=FirebaseDatabase.getInstance().getReference(".info/connected");
+        ValueEventListener listener=new ValueEventListener(){public void onDataChange(DataSnapshot d){latest[0]=d;paint.run();}public void onCancelled(DatabaseError e){latest[0]=null;paint.run();}};
+        ValueEventListener connectivity=new ValueEventListener(){public void onDataChange(DataSnapshot d){online[0]=Boolean.TRUE.equals(d.getValue(Boolean.class));paint.run();}public void onCancelled(DatabaseError e){online[0]=false;paint.run();}};
+        Runnable pulse=new Runnable(){public void run(){if(dialog[0]!=null&&dialog[0].isShowing()){paint.run();ui.postDelayed(this,1000);}}};
+        dialog[0]=appsDialog(layout,false);liveLocationDialog=dialog[0];dialog[0].setOnDismissListener(d->{ref.removeEventListener(listener);connection.removeEventListener(connectivity);ui.removeCallbacks(pulse);if(liveLocationDialog==dialog[0])liveLocationDialog=null;});
+        ref.addValueEventListener(listener);connection.addValueEventListener(connectivity);ui.post(pulse);
     }
+    Intent liveLocationIntent(){return new Intent().setClassName(this,"com.japz.family360.LiveLocationService");}
+    void locationSharingCard(){
+        sectionCard("Live location sharing","Share your current location with your linked parent for one hour. You can stop at any time.","Start sharing",()->requestLiveShare());
+        button("Stop location sharing",()->{stopLiveShare();msg("Location sharing stopped.");});
+    }
+    void requestLiveShare(){
+        if(BuildConfig.IS_PARENT||!uidOk(childParent)){msg("Pair first.");return;}
+        if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){msg("Enable notifications first to keep sharing visible.");return;}
+        String p=childParent;
+        new AlertDialog.Builder(this).setTitle("Share live location for 1 hour?").setMessage("Your linked parent will receive your latest GPS location while sharing is active, including when you leave the app. An ongoing notification shows that location is being shared. You can stop at any time. No location history is saved.").setNegativeButton("Cancel",null).setPositiveButton("Start sharing",(d,i)->{
+            liveShareParent=p;
+            if(checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.ACCESS_COARSE_LOCATION,android.Manifest.permission.ACCESS_FINE_LOCATION},74);else beginLiveShare();
+        }).show();
+    }
+    void beginLiveShare(){
+        if(BuildConfig.IS_PARENT||!active||!uidOk(liveShareParent)||!liveShareParent.equals(childParent)){msg("Open Kids 360 and start sharing again.");return;}
+        try{startForegroundService(liveLocationIntent().putExtra("parent",liveShareParent));msg("Location sharing requested. Check the ongoing notification.");}catch(Exception e){msg("Cannot start location sharing. Check Android permissions.");}
+    }
+    void stopLiveShare(){if(!BuildConfig.IS_PARENT){liveShareParent="";stopService(liveLocationIntent());}}
     void stopInviteWatch(){if(inviteRef!=null&&inviteListener!=null)inviteRef.removeEventListener(inviteListener);inviteRef=null;inviteListener=null;}
     void parentPairDialog(FirebaseUser u,java.util.function.Consumer<String> connect){
         EditText e=dialogField("6-digit invitation code",true);e.setText(pendingCode);pendingCode="";
@@ -458,7 +502,7 @@ public class MainActivity extends Activity {
             if(checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)!=android.content.pm.PackageManager.PERMISSION_GRANTED){requestPermissions(new String[]{android.Manifest.permission.ACCESS_COARSE_LOCATION,android.Manifest.permission.ACCESS_FINE_LOCATION},41);}else sendLocation();
         }).show();
     }
-    @Override public void onRequestPermissionsResult(int req,String[] perms,int[] results){super.onRequestPermissionsResult(req,perms,results);if(req==72&&active){render();return;}if(req==41&&active){if(checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED)sendLocation();else msg("Location permission not granted.");}}
+    @Override public void onRequestPermissionsResult(int req,String[] perms,int[] results){super.onRequestPermissionsResult(req,perms,results);if(req==72&&active){render();return;}if(req==74&&active){if(checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED)beginLiveShare();else msg("Location permission not granted.");return;}if(req==41&&active){if(checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)==android.content.pm.PackageManager.PERMISSION_GRANTED)sendLocation();else msg("Location permission not granted.");}}
     @SuppressWarnings("MissingPermission") void sendLocation(){
         FirebaseUser u=auth.getCurrentUser();String parent=locationParent;
         if(locationBusy||!active||u==null||!parent.equals(childParent)||!uidOk(parent))return;
@@ -504,11 +548,13 @@ public class MainActivity extends Activity {
         }
         if(!setupDeferred&&!setupComplete()&&((!getSharedPreferences("family_setup",0).contains("ever_"+childParent)&&!getSharedPreferences("family_setup",0).contains("complete"))||setupAuthorized)){setupWizard();return;}
         if(childTab==0){
+            locationSharingCard();
             sectionCard("My tasks","View activities assigned by your parent and send completion for review.","Open tasks",()->childTask(id));
             sectionCard("My family plan","View family schedules and rewards.","Open plan",()->childPlan(id));
         }else{
+            locationSharingCard();
             LinearLayout setupCard=panel();ImageView hero=new ImageView(this);hero.setImageResource(R.drawable.control_hero);setupCard.addView(hero,new LinearLayout.LayoutParams(-1,dp(100)));cardText(setupCard,"PERMISSION SETUP",11,gold,true);cardText(setupCard,setupComplete()?"Setup complete":"Continue setup",21,white,true);cardText(setupCard,"Device access   •   Usage access   •   Complete",12,0xffc8c3b8,false);Button review=graphicButton("Review permissions  ›",()->withParentPin(u,()->{setupAuthorized=true;getSharedPreferences("family_setup",0).edit().remove("complete").apply();setupDeferred=false;render();}));setupCard.addView(review,new LinearLayout.LayoutParams(-1,dp(44)));
-            button("Stop family controls",()->{setupDeferred=true;getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").remove("inventory_parent").apply();getSharedPreferences("family_setup",0).edit().remove("complete").apply();stopService(firewallIntent());render();msg("Controls stopped. Android settings remain available.");});
+            button("Stop family controls",()->{setupDeferred=true;getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").remove("inventory_parent").apply();getSharedPreferences("family_setup",0).edit().remove("complete").apply();stopService(firewallIntent());stopLiveShare();render();msg("Controls stopped. Android settings remain available.");});
             sectionCard("Unlink device","Parent PIN required when configured.","Unlink",()->withParentPin(u,()->unlinkChild(u)));
             button("Check for updates",()->checkForUpdate(true));
             label("Parent PIN protects permission review and unlinking. You can always stop controls or use Android Settings.",12,0xffc8c3b8);
@@ -597,7 +643,7 @@ public class MainActivity extends Activity {
         if(!uidOk(childParent)){msg("No linked parent.");return;}
         String p=childParent,id=u.getUid();
         new AlertDialog.Builder(this).setTitle("Disconnect family?").setMessage("Stop controls and erase shared family data.").setNegativeButton("Cancel",null).setPositiveButton("Disconnect",(d,i)->{
-            getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").remove("inventory_parent").apply();getSharedPreferences("family_setup",0).edit().clear().apply();setupDeferred=false;stopService(firewallIntent());Map<String,Object> m=new HashMap<>();m.put("links/"+id,null);m.put("status/"+id,null);m.put("goals/"+id,null);m.put("familyPlans/"+id+"/"+p,null);m.put("familyLocations/"+id+"/"+p,null);clearExtras(m,id,p);
+            getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").remove("inventory_parent").apply();getSharedPreferences("family_setup",0).edit().clear().apply();setupDeferred=false;stopService(firewallIntent());stopLiveShare();Map<String,Object> m=new HashMap<>();m.put("links/"+id,null);m.put("status/"+id,null);m.put("goals/"+id,null);m.put("familyPlans/"+id+"/"+p,null);m.put("familyLocations/"+id+"/"+p,null);clearExtras(m,id,p);
             db.updateChildren(m).addOnSuccessListener(x->{childParent="";render();msg("Family disconnected.");}).addOnFailureListener(this::error);
         }).show();
     }
@@ -735,16 +781,16 @@ public class MainActivity extends Activity {
             if(!active)return;
             DataSnapshot items=catalog.child("apps");final boolean legacy=!items.exists();if(legacy)items=report.child("apps");
             ArrayList<String> keys=new ArrayList<>();HashMap<String,DataSnapshot> appData=new HashMap<>();
-            for(DataSnapshot item:items.getChildren())if(item.getKey()!=null&&item.child("name").exists()){keys.add(item.getKey());appData.put(item.getKey(),item);}
+            for(DataSnapshot item:items.getChildren())if(item.getKey()!=null&&item.child("name").exists()&&(legacy||Boolean.TRUE.equals(item.child("controllable").getValue(Boolean.class)))){keys.add(item.getKey());appData.put(item.getKey(),item);}
             keys.sort((x,y)->String.valueOf(appData.get(x).child("name").getValue()).compareToIgnoreCase(String.valueOf(appData.get(y).child("name").getValue())));
             LinearLayout layout=appsSurface();Long stamp=catalog.child("updatedAt").getValue(Long.class);
             String sync=legacy?"Limited usage report":stamp==null?"Awaiting child sync":"Last sync "+new java.text.SimpleDateFormat("dd MMM, HH:mm",Locale.getDefault()).format(new Date(stamp));
-            appsHeader(layout,"Installed apps",keys.size()+" apps  •  "+sync);
+            appsHeader(layout,"Installed apps",keys.size()+" controllable apps  •  "+sync);
             LinearLayout searchBox=new LinearLayout(this);searchBox.setGravity(Gravity.CENTER_VERTICAL);searchBox.setPadding(dp(12),0,dp(8),0);searchBox.setBackground(appsOutline(24,0xffb78b42,0xff191815));
             TextView searchIcon=graphicText("⌕",26,gold,true);searchBox.addView(searchIcon);
             EditText search=new EditText(this);search.setSingleLine(true);search.setTextSize(14);search.setTextColor(white);search.setHintTextColor(0xffa6a199);search.setHint("Search apps or package name");search.setBackgroundColor(android.graphics.Color.TRANSPARENT);search.setPadding(dp(8),0,0,0);search.setText(query);searchBox.addView(search,new LinearLayout.LayoutParams(0,dp(46),1));layout.addView(searchBox);
             Spinner filter=new Spinner(this);filter.setPadding(dp(12),0,dp(10),0);filter.setBackground(appsOutline(22,0xff967037,0xff2b2418));
-            String[] labels={"All installed apps","Controllable","Blocked","Protected / read-only","Allowed"};
+            String[] labels={"All controllable apps","Allowed","Blocked"};
             filter.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels));
             LinearLayout.LayoutParams filterLp=new LinearLayout.LayoutParams(-1,dp(44));filterLp.setMargins(0,dp(8),0,dp(8));layout.addView(filter,filterLp);filter.setSelection(Math.min(labels.length-1,Math.max(0,filterIndex)));
             TextView count=graphicText("",11,0xffb8b0a1,false);count.setPadding(dp(3),0,0,dp(5));layout.addView(count);
@@ -768,7 +814,7 @@ public class MainActivity extends Activity {
                 }
             };
             list.setAdapter(adapter);
-            Runnable refresh=()->{shown.clear();String q=val(search).toLowerCase(Locale.ROOT);int mode=filter.getSelectedItemPosition();for(String k:keys){DataSnapshot item=appData.get(k);boolean eligible=legacy||Boolean.TRUE.equals(item.child("controllable").getValue(Boolean.class));boolean blocked=Boolean.TRUE.equals(policy.child("apps").child(k).child("blocked").getValue(Boolean.class));String n=String.valueOf(item.child("name").getValue());if((n+" "+k.replace('~','.')).toLowerCase(Locale.ROOT).contains(q)&&(mode==0||mode==1&&eligible||mode==2&&eligible&&blocked||mode==3&&!eligible||mode==4&&eligible&&!blocked))shown.add(k);}count.setText(shown.size()+" of "+keys.size()+" apps • Saved policy");empty.setText(keys.isEmpty()?"No inventory yet. Complete child setup.":"No matching apps");adapter.notifyDataSetChanged();};
+            Runnable refresh=()->{shown.clear();String q=val(search).toLowerCase(Locale.ROOT);int mode=filter.getSelectedItemPosition();for(String k:keys){DataSnapshot item=appData.get(k);boolean eligible=legacy||Boolean.TRUE.equals(item.child("controllable").getValue(Boolean.class));boolean blocked=Boolean.TRUE.equals(policy.child("apps").child(k).child("blocked").getValue(Boolean.class));String n=String.valueOf(item.child("name").getValue());if((n+" "+k.replace('~','.')).toLowerCase(Locale.ROOT).contains(q)&&eligible&&(mode==0||mode==1&&!blocked||mode==2&&blocked))shown.add(k);}count.setText(shown.size()+" of "+keys.size()+" apps • Saved policy");empty.setText(keys.isEmpty()?"No controllable apps reported. Check child setup and permissions.":"No matching apps");adapter.notifyDataSetChanged();};
             search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence t,int st,int c,int a){}public void onTextChanged(CharSequence t,int st,int before,int count){refresh.run();}public void afterTextChanged(android.text.Editable e){}});
             filter.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(android.widget.AdapterView<?> p,View v,int i,long l){refresh.run();}public void onNothingSelected(android.widget.AdapterView<?> p){}});
             Dialog[] dialog={null};appsFooter(layout,appsAction("Close",false,()->{if(dialog[0]!=null)dialog[0].dismiss();}),appsAction("↻  Refresh",true,()->{String q=val(search);int mode=filter.getSelectedItemPosition();dialog[0].dismiss();installedApps(u,id,q,mode);}));
