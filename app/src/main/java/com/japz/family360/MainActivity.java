@@ -274,6 +274,7 @@ public class MainActivity extends Activity {
             limits[0]=new DailyLimitPanel(u);body.addView(limits[0]);
             sectionCard("Installed apps","Manage controllable apps, usage and restrictions.","Manage apps",()->installedApps(u,selected[0]));
             sectionCard("Live location","View an active location-sharing session.","Open map",()->parentLocation(u,selected[0]));
+            sectionCard("App installation & removal","Review new apps and installed/removed activity.","Manage",()->appInstallManager(u,selected[0]));
             sectionCard("Child protection PIN","Manage protection for sensitive in-app settings.","Manage PIN",()->parentPin(u,selected[0]));
             sectionCard("Device controls","Brightness, media volume, screen lock and limits.","Open controls",()->{parentTab=5;render();});
             sectionCard("Control status","Last child service report.","View status",()->controlStatus(u,selected[0]));
@@ -372,7 +373,7 @@ public class MainActivity extends Activity {
         }).show();
     }
     void clearExtras(Map<String,Object> changes,String id,String parent){
-        if(uidOk(parent))for(String key:new String[]{"sharedApps","dailyHistory","taskFlow","controls","controlReports","installedApps","parentPins","liveLocations"})changes.put(key+"/"+id+"/"+parent,null);
+        if(uidOk(parent))for(String key:new String[]{"sharedApps","dailyHistory","taskFlow","controls","controlReports","installedApps","parentPins","liveLocations","appChanges"})changes.put(key+"/"+id+"/"+parent,null);
     }
     EditText dialogField(String hint,boolean number){
         EditText e=new EditText(this);e.setHint(hint);e.setTextColor(white);e.setHintTextColor(0xffaaaaaa);e.setPadding(dp(20),dp(12),dp(20),dp(12));e.setSingleLine(true);
@@ -396,6 +397,12 @@ public class MainActivity extends Activity {
         if(!uidOk(id)){msg("Connect a child first.");return;}
         if(liveLocationDialog!=null)liveLocationDialog.dismiss();
         LinearLayout layout=appsSurface();appsHeader(layout,"Live location","Shared by the linked child");
+        LiveMapView frame=new LiveMapView(this);
+        frame.setContentDescription("Live OpenStreetMap position");layout.addView(frame,new LinearLayout.LayoutParams(-1,dp(235)));
+        LinearLayout mapTools=new LinearLayout(this);mapTools.setGravity(Gravity.CENTER);
+        mapTools.addView(appsAction("−",false,()->frame.zoom(-1)),new LinearLayout.LayoutParams(0,dp(40),1));mapTools.addView(appsAction("+",false,()->frame.zoom(1)),new LinearLayout.LayoutParams(0,dp(40),1));layout.addView(mapTools);
+        TextView credit=graphicText("© OpenStreetMap contributors",11,gold,false);credit.setOnClickListener(v->{try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("https://www.openstreetmap.org/copyright")));}catch(Exception ignored){}});layout.addView(credit);
+        Button enableMap=appsAction("Load map • OpenStreetMap",true,()->new AlertDialog.Builder(this).setTitle("Load map tiles?").setMessage("OpenStreetMap receives requests for tiles around the shared location, which can reveal its approximate area. Continue only with your family's agreement.").setNegativeButton("Cancel",null).setPositiveButton("Load map",(d,i)->frame.enable()).show());layout.addView(enableMap,new LinearLayout.LayoutParams(-1,dp(42)));
         LinearLayout stateCard=nestedCard(layout);TextView state=cardText(stateCard,"Connecting…",20,gold,true);
         TextView details=cardText(stateCard,"Waiting for an approved sharing session.",14,white,false);
         TextView coordinates=cardText(stateCard,"",13,0xffc8c3b8,false);
@@ -409,17 +416,17 @@ public class MainActivity extends Activity {
             state.setText(current?"● Live sharing":!online[0]?"Offline":until!=null&&until>now?"Waiting for fresh GPS":"Not sharing");
             state.setTextColor(current?0xff87d6a4:gold);map[0].setEnabled(current);
             details.setText(current?"Updated "+Math.max(0,(now-ts)/1000)+" seconds ago\nAccuracy: approximately "+(acc==null?"unknown":Math.round(acc)+" m")+"\nSession ends at "+new java.text.SimpleDateFormat("HH:mm",Locale.getDefault()).format(new Date(until)):"Ask the child to start a live location session in Kids 360. Old or offline positions are not displayed as live.");
-            coordinates.setText(current?String.format(Locale.US,"%.5f, %.5f",lat,lon):"");
+            coordinates.setText(current?String.format(Locale.US,"%.5f, %.5f",lat,lon):"");if(current)frame.position(lat,lon,acc==null?0:acc);else frame.clearPosition();
         };
         map[0]=appsAction("Open current position in Maps",true,()->{DataSnapshot d=latest[0];if(d==null||!map[0].isEnabled())return;Long t=d.child("updatedAt").getValue(Long.class),e=d.child("expiresAt").getValue(Long.class);if(!online[0]||t==null||e==null||System.currentTimeMillis()-t>=90000||System.currentTimeMillis()>=e){paint.run();return;}Double lat=d.child("lat").getValue(Double.class),lon=d.child("lon").getValue(Double.class);if(lat==null||lon==null)return;try{startActivity(new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("geo:"+lat+","+lon+"?q="+lat+","+lon)));}catch(Exception ex){msg("No compatible map app installed.");}});
         map[0].setEnabled(false);layout.addView(map[0],new LinearLayout.LayoutParams(-1,dp(46)));
-        cardText(layout,"Location updates here automatically. The external map opens the latest position, not a continuously moving marker.",12,0xffc8c3b8,false);
+        cardText(layout,"Map marker updates during an active session. External Maps remains optional.",12,0xffc8c3b8,false);
         Button close=appsAction("Close",false,()->dialog[0].dismiss());layout.addView(close,new LinearLayout.LayoutParams(-1,dp(44)));
         DatabaseReference ref=db.child("liveLocations").child(id).child(u.getUid()),connection=FirebaseDatabase.getInstance().getReference(".info/connected");
         ValueEventListener listener=new ValueEventListener(){public void onDataChange(DataSnapshot d){latest[0]=d;paint.run();}public void onCancelled(DatabaseError e){latest[0]=null;paint.run();}};
         ValueEventListener connectivity=new ValueEventListener(){public void onDataChange(DataSnapshot d){online[0]=Boolean.TRUE.equals(d.getValue(Boolean.class));paint.run();}public void onCancelled(DatabaseError e){online[0]=false;paint.run();}};
         Runnable pulse=new Runnable(){public void run(){if(dialog[0]!=null&&dialog[0].isShowing()){paint.run();ui.postDelayed(this,1000);}}};
-        dialog[0]=appsDialog(layout,false);liveLocationDialog=dialog[0];dialog[0].setOnDismissListener(d->{ref.removeEventListener(listener);connection.removeEventListener(connectivity);ui.removeCallbacks(pulse);if(liveLocationDialog==dialog[0])liveLocationDialog=null;});
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout wrapper=appsSurface();layout.setBackgroundColor(android.graphics.Color.TRANSPARENT);scroll.addView(layout);wrapper.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));dialog[0]=appsDialog(wrapper,true);liveLocationDialog=dialog[0];dialog[0].setOnDismissListener(d->{frame.close();ref.removeEventListener(listener);connection.removeEventListener(connectivity);ui.removeCallbacks(pulse);if(liveLocationDialog==dialog[0])liveLocationDialog=null;});
         ref.addValueEventListener(listener);connection.addValueEventListener(connectivity);ui.post(pulse);
     }
     Intent liveLocationIntent(){return new Intent().setClassName(this,"com.japz.family360.LiveLocationService");}
@@ -431,7 +438,7 @@ public class MainActivity extends Activity {
         if(BuildConfig.IS_PARENT||!uidOk(childParent)){msg("Pair first.");return;}
         if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){msg("Enable notifications first to keep sharing visible.");return;}
         String p=childParent;
-        new AlertDialog.Builder(this).setTitle("Share live location for 1 hour?").setMessage("Your linked parent will receive your latest GPS location while sharing is active, including when you leave the app. An ongoing notification shows that location is being shared. You can stop at any time. No location history is saved.").setNegativeButton("Cancel",null).setPositiveButton("Start sharing",(d,i)->{
+        new AlertDialog.Builder(this).setTitle("Share live location for 1 hour?").setMessage("Your linked parent will receive your latest GPS location while sharing is active, including when you leave the app. If the parent loads the embedded map, OpenStreetMap receives map tile requests around your location. An ongoing notification shows that location is being shared. You can stop at any time. No location history is saved.").setNegativeButton("Cancel",null).setPositiveButton("Start sharing",(d,i)->{
             liveShareParent=p;
             if(checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.ACCESS_COARSE_LOCATION,android.Manifest.permission.ACCESS_FINE_LOCATION},74);else beginLiveShare();
         }).show();
@@ -549,6 +556,7 @@ public class MainActivity extends Activity {
         if(!setupDeferred&&!setupComplete()&&((!getSharedPreferences("family_setup",0).contains("ever_"+childParent)&&!getSharedPreferences("family_setup",0).contains("complete"))||setupAuthorized)){setupWizard();return;}
         if(childTab==0){
             locationSharingCard();
+            sectionCard("App removal requests","Review requests from your parent.","View requests",()->childRemovalRequests(u));
             sectionCard("My tasks","View activities assigned by your parent and send completion for review.","Open tasks",()->childTask(id));
             sectionCard("My family plan","View family schedules and rewards.","Open plan",()->childPlan(id));
         }else{
@@ -809,7 +817,7 @@ public class MainActivity extends Activity {
                     LinearLayout texts=new LinearLayout(MainActivity.this);texts.setOrientation(1);texts.setPadding(dp(9),0,dp(5),0);TextView name=graphicText(item.child("name").getValue(String.class),14,white,true);name.setMaxLines(2);texts.addView(name);
                     String detail=!eligible?"System / read-only":(m==null?"Usage unavailable":"◷ "+duration(m))+(limit!=null&&limit>=0?" • "+duration(limit)+" limit":"")+(net?" • Internet restricted":"");
                     TextView description=graphicText(detail,11,0xffc8c3b8,false);description.setMaxLines(2);description.setPadding(0,dp(3),0,0);texts.addView(description);row.addView(texts,new LinearLayout.LayoutParams(0,-2,1));
-                    String state=!eligible?"Protected":blocked?"Blocked":"Allowed";int color=blocked&&eligible?0xffeeb7a2:gold;TextView badge=graphicText(state,11,color,true);badge.setGravity(Gravity.CENTER);badge.setPadding(dp(7),dp(5),dp(7),dp(5));badge.setBackground(appsOutline(16,blocked&&eligible?0xff96604e:0xff9b7838,0xff1d1a15));row.addView(badge);
+                    Long installed=item.child("firstInstalledAt").getValue(Long.class),reviewSince=policy.child("reviewSince").getValue(Long.class),approved=policy.child("approvedInstalls").child(key).getValue(Long.class);boolean review=installed!=null&&reviewSince!=null&&installed>=reviewSince&&!installed.equals(approved);String state=!eligible?"Protected":blocked?"Blocked":review?"Review":"Allowed";int color=blocked&&eligible?0xffeeb7a2:gold;TextView badge=graphicText(state,11,color,true);badge.setGravity(Gravity.CENTER);badge.setPadding(dp(7),dp(5),dp(7),dp(5));badge.setBackground(appsOutline(16,blocked&&eligible?0xff96604e:0xff9b7838,0xff1d1a15));row.addView(badge);
                     return row;
                 }
             };
@@ -822,6 +830,46 @@ public class MainActivity extends Activity {
             refresh.run();dialog[0]=appsDialog(layout,true);
         }).addOnFailureListener(this::error)).addOnFailureListener(this::error)).addOnFailureListener(this::error);
     }
+    void appInstallManager(FirebaseUser u,String id){
+        if(!uidOk(id)){msg("Connect a child first.");return;}
+        DatabaseReference ref=controls(u,id);
+        ref.get().addOnSuccessListener(p->db.child("installedApps").child(id).child(u.getUid()).get().addOnSuccessListener(inv->db.child("appChanges").child(id).child(u.getUid()).get().addOnSuccessListener(changes->{
+            if(!active)return;
+            LinearLayout content=appsSurface();appsHeader(content,"App installation & removal","Review new eligible apps");
+            LinearLayout setting=nestedCard(content);Switch review=new Switch(this);review.setText("Require approval for new apps");review.setTextColor(white);Long since=p.child("reviewSince").getValue(Long.class);review.setChecked(since!=null);setting.addView(review);
+            cardText(setting,"New eligible apps installed after enabling this switch need approval before use while child controls are active. Android installation itself is not blocked.",12,0xffc8c3b8,false);
+            review.setOnCheckedChangeListener((v,on)->{review.setEnabled(false);(on?ref.child("reviewSince").setValue(ServerValue.TIMESTAMP):ref.child("reviewSince").removeValue()).addOnSuccessListener(z->{msg("New app review policy saved. Refresh to see changes.");review.setEnabled(true);}).addOnFailureListener(e->{msg("Could not save review policy.");review.setEnabled(true);});});
+            cardText(content,"Pending app approvals",17,gold,true);int pending=0;
+            if(since!=null)for(DataSnapshot item:inv.child("apps").getChildren()){
+                if(!Boolean.TRUE.equals(item.child("controllable").getValue(Boolean.class)))continue;
+                Long t=item.child("firstInstalledAt").getValue(Long.class);String key=item.getKey(),name=item.child("name").getValue(String.class);
+                if(t==null||key==null||t<since||t.equals(p.child("approvedInstalls").child(key).getValue(Long.class)))continue;
+                if(++pending>100)break;
+                LinearLayout row=nestedCard(content);cardText(row,name==null?key:name,15,white,true);Button approve=appsAction("Approve use",true,()->ref.child("approvedInstalls").child(key).setValue(t).addOnSuccessListener(z->{row.removeAllViews();cardText(row,(name==null?key:name)+" • Approved",14,gold,true);}).addOnFailureListener(this::error));row.addView(approve,new LinearLayout.LayoutParams(-1,dp(40)));
+            }
+            if(pending==0)cardText(content,"No pending approvals in the latest report.",13,0xffc8c3b8,false);
+            cardText(content,"Latest detected app changes",17,gold,true);Long updated=changes.child("updatedAt").getValue(Long.class);if(updated!=null)cardText(content,new Date(updated).toString(),12,0xffc8c3b8,false);
+            int count=0;for(DataSnapshot item:changes.child("apps").getChildren()){
+                if(++count>100)break;String name=item.child("name").getValue(String.class),type=item.child("type").getValue(String.class);cardText(nestedCard(content),("installed".equals(type)?"＋ Added  ":"− Removed  ")+(name==null?item.getKey():name),14,white,true);
+            }
+            if(count==0)cardText(content,"No changes reported since the initial app inventory.",13,0xffc8c3b8,false);
+            cardText(content,"For removal requests, choose an app in Installed Apps and enable Request removal. The child reviews it in Kids 360.",12,0xffc8c3b8,false);
+            Dialog[] d={null};appsFooter(content,appsAction("Close",false,()->d[0].dismiss()),appsAction("Refresh",true,()->{d[0].dismiss();appInstallManager(u,id);}));
+            ScrollView scroll=new ScrollView(this);LinearLayout wrapper=appsSurface();content.setBackgroundColor(android.graphics.Color.TRANSPARENT);scroll.addView(content);wrapper.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));d[0]=appsDialog(wrapper,true);
+        }).addOnFailureListener(this::error)).addOnFailureListener(this::error)).addOnFailureListener(this::error);
+    }
+    void childRemovalRequests(FirebaseUser u){
+        String p=childParent;if(!uidOk(p))return;
+        db.child("controls").child(u.getUid()).child(p).child("removeRequests").get().addOnSuccessListener(data->{
+            if(!active||!p.equals(childParent))return;ArrayList<String> packages=new ArrayList<>(),names=new ArrayList<>();android.content.pm.PackageManager pm=getPackageManager();
+            for(DataSnapshot x:data.getChildren()){if(!Boolean.TRUE.equals(x.getValue(Boolean.class))||x.getKey()==null)continue;String pkg=x.getKey().replace('~','.');
+                if(!pkg.matches("[A-Za-z0-9_.]+")||pkg.equals(getPackageName())||pkg.equals("com.japz.family360.parent"))continue;
+                try{android.content.pm.ApplicationInfo a=pm.getApplicationInfo(pkg,0);if((a.flags&(android.content.pm.ApplicationInfo.FLAG_SYSTEM|android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))!=0||pm.getLaunchIntentForPackage(pkg)==null)continue;packages.add(pkg);names.add(pm.getApplicationLabel(a).toString());}catch(Exception ignored){}
+            }
+            if(names.isEmpty()){msg("No installed apps requested for removal.");return;}
+            new AlertDialog.Builder(this).setTitle("Parent removal requests").setItems(names.toArray(new String[0]),(d,i)->new AlertDialog.Builder(this).setTitle(names.get(i)).setMessage("Your parent requested that this app be removed. You can choose whether to open Android's app settings. No app is removed automatically.").setNegativeButton("Not now",null).setPositiveButton("Open app settings",(q,k)->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+packages.get(i))));}catch(Exception ex){msg("App settings unavailable.");}}).show()).setNegativeButton("Close",null).show();
+        }).addOnFailureListener(this::error);
+    }
     void appPolicyDialog(FirebaseUser u,String id,String key,String name){appPolicyDialog(u,id,key,name,()->{});}
     void appPolicyDialog(FirebaseUser u,String id,String key,String name,Runnable back){
         DatabaseReference ref=controls(u,id);ref.get().addOnSuccessListener(x->{if(!active)return;
@@ -829,14 +877,15 @@ public class MainActivity extends Activity {
             LinearLayout blockCard=nestedCard(layout);Switch block=new Switch(this);block.setText("Block app");block.setTextColor(white);block.setChecked(Boolean.TRUE.equals(x.child("apps").child(key).child("blocked").getValue(Boolean.class)));blockCard.addView(block);cardText(blockCard,"Prevent use of this eligible app when child controls are active.",12,0xffc8c3b8,false);
             LinearLayout netCard=nestedCard(layout);Switch internet=new Switch(this);internet.setText("Block internet");internet.setTextColor(white);internet.setChecked(Boolean.TRUE.equals(x.child("internet").child(key).getValue(Boolean.class)));netCard.addView(internet);cardText(netCard,"Requires the local VPN filter on the child device.",12,0xffc8c3b8,false);
             for(Switch sw:new Switch[]{block,internet}){sw.setThumbTintList(new android.content.res.ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{0xffffdf96,0xffb2ada3}));sw.setTrackTintList(new android.content.res.ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{0xffbb8e3d,0xff55514c}));}
+            LinearLayout removalCard=nestedCard(layout);Switch removal=new Switch(this);removal.setText("Request removal");removal.setTextColor(white);removal.setChecked(Boolean.TRUE.equals(x.child("removeRequests").child(key).getValue(Boolean.class)));removalCard.addView(removal);cardText(removalCard,"Child can review and open Android app settings.",12,0xffc8c3b8,false);
             LinearLayout limitCard=nestedCard(layout);cardText(limitCard,"Daily app limit",16,white,true);Long old=x.child("apps").child(key).child("limit").getValue(Long.class);int initial=old==null?-1:old.intValue();
             Switch unlimited=new Switch(this);unlimited.setText("Unlimited time");unlimited.setTextColor(white);unlimited.setChecked(initial<0);limitCard.addView(unlimited);
             LinearLayout time=new LinearLayout(this);time.setGravity(Gravity.CENTER_VERTICAL);Spinner hours=new Spinner(this),minutes=new Spinner(this);
             ArrayList<String> hh=new ArrayList<>(),mm=new ArrayList<>();for(int i=0;i<=24;i++)hh.add(i+" h");for(int i=0;i<60;i++)mm.add(i+" m");
             hours.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,hh));minutes.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,mm));hours.setSelection(Math.max(0,initial)/60);minutes.setSelection(Math.max(0,initial)%60);time.addView(hours,new LinearLayout.LayoutParams(0,dp(44),1));time.addView(minutes,new LinearLayout.LayoutParams(0,dp(44),1));limitCard.addView(time);time.setVisibility(initial<0?View.GONE:View.VISIBLE);unlimited.setOnCheckedChangeListener((v,on)->time.setVisibility(on?View.GONE:View.VISIBLE));
             Dialog[] dialog={null};boolean[] saving={false};TextView feedback=graphicText("",12,gold,false);layout.addView(feedback);
-            appsFooter(layout,appsAction("Cancel",false,()->{if(!saving[0]){dialog[0].dismiss();back.run();}}),appsAction("Save policy",true,()->{if(saving[0])return;int n=unlimited.isChecked()?-1:Math.min(1440,hours.getSelectedItemPosition()*60+minutes.getSelectedItemPosition());Map<String,Object> changes=new HashMap<>();changes.put("apps/"+key+"/blocked",block.isChecked());changes.put("apps/"+key+"/limit",n);changes.put("internet/"+key,internet.isChecked()?true:null);saving[0]=true;feedback.setText("Saving…");ref.updateChildren(changes).addOnSuccessListener(y->{saving[0]=false;dialog[0].dismiss();if(active){msg("App policy saved.");back.run();}}).addOnFailureListener(e->{saving[0]=false;feedback.setText("Could not save. Check connection and permissions.");});}));
-            dialog[0]=appsDialog(layout,false);
+            appsFooter(layout,appsAction("Cancel",false,()->{if(!saving[0]){dialog[0].dismiss();back.run();}}),appsAction("Save policy",true,()->{if(saving[0])return;int n=unlimited.isChecked()?-1:Math.min(1440,hours.getSelectedItemPosition()*60+minutes.getSelectedItemPosition());Map<String,Object> changes=new HashMap<>();changes.put("apps/"+key+"/blocked",block.isChecked());changes.put("apps/"+key+"/limit",n);changes.put("internet/"+key,internet.isChecked()?true:null);changes.put("removeRequests/"+key,removal.isChecked()?true:null);saving[0]=true;feedback.setText("Saving…");ref.updateChildren(changes).addOnSuccessListener(y->{saving[0]=false;dialog[0].dismiss();if(active){msg("App policy saved.");back.run();}}).addOnFailureListener(e->{saving[0]=false;feedback.setText("Could not save. Check connection and permissions.");});}));
+            ScrollView scroll=new ScrollView(this);LinearLayout wrapper=appsSurface();layout.setBackgroundColor(android.graphics.Color.TRANSPARENT);scroll.addView(layout);wrapper.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));dialog[0]=appsDialog(wrapper,true);
         }).addOnFailureListener(this::error);
     }
     void shareNow(String id,boolean manual){

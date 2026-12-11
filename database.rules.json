@@ -252,6 +252,19 @@
           },
           "bedtimeEnd": {
             ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1439"
+          },
+          "reviewSince": {
+            ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 60000"
+          },
+          "approvedInstalls": {
+            "$pkg": {
+              ".validate": "$pkg.matches(/^[A-Za-z0-9_~]+$/) && $pkg.length <= 180 && newData.isNumber() && newData.val() > 0 && newData.val() <= now + 60000"
+            }
+          },
+          "removeRequests": {
+            "$pkg": {
+              ".validate": "$pkg.matches(/^[A-Za-z0-9_~]+$/) && $pkg.length <= 180 && newData.val() === true"
+            }
           }
         }
       }
@@ -336,6 +349,9 @@
               },
               "$other": {
                 ".validate": false
+              },
+              "firstInstalledAt": {
+                ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= now + 60000"
               }
             }
           },
@@ -386,6 +402,35 @@
           },
           "expiresAt": {
             ".validate": "newData.isNumber() && newData.val() > now && newData.val() <= now + 3660000"
+          },
+          "$other": {
+            ".validate": false
+          }
+        }
+      }
+    },
+    "appChanges": {
+      "$child": {
+        "$parent": {
+          ".read": "((auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') || (auth != null && auth.uid === $parent && auth.token.email_verified === true)) && root.child('links').child($child).val() === $parent",
+          ".write": "(auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') && (!newData.exists() || (root.child('links').child($child).val() === $parent))",
+          ".validate": "newData.hasChildren(['apps','updatedAt'])",
+          "updatedAt": {
+            ".validate": "newData.isNumber() && newData.val() <= now && newData.val() >= now - 60000"
+          },
+          "apps": {
+            "$pkg": {
+              ".validate": "$pkg.matches(/^[A-Za-z0-9_~]+$/) && $pkg.length <= 180 && newData.hasChildren(['name','type'])",
+              "name": {
+                ".validate": "newData.isString() && newData.val().length <= 100"
+              },
+              "type": {
+                ".validate": "newData.val() === 'installed' || newData.val() === 'removed'"
+              },
+              "$other": {
+                ".validate": false
+              }
+            }
           },
           "$other": {
             ".validate": false
