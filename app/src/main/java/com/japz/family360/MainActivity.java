@@ -71,7 +71,7 @@ public class MainActivity extends Activity {
         }
     }
     @Override protected void onNewIntent(Intent intent){super.onNewIntent(intent);setIntent(intent);readInvite(intent);if(active)render();}
-    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==91&&updater!=null)updater.resumeInstall();}
+    @Override protected void onActivityResult(int request,int result,Intent data){super.onActivityResult(request,result,data);if(request==91&&updater!=null)updater.resumeInstall();if(request==73&&result==RESULT_OK)startFirewall();}
     boolean updateScreenActive(){return active&&!isFinishing()&&!isDestroyed();}
     int dp(int n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
     void shell(String subtitle){
@@ -481,7 +481,7 @@ public class MainActivity extends Activity {
             button("Generate 6-digit code",()->{if(uidOk(childParent)){msg("Already paired. Unlink first.");return;}createChildInvite(u,invite);});
             if(!childCode.isEmpty()&&u.getUid().equals(childCodeOwner)&&System.currentTimeMillis()<childCodeExpiry)showChildInvite(u,invite);
             button("Paste invitation link",()->{EditText e=dialogField("Paste link from your parent",false);new AlertDialog.Builder(this).setTitle("Join family").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,i)->{String v=val(e);String token=v.matches("[a-f0-9]{32}")?v:android.net.Uri.parse(v).getQueryParameter("token");if(token==null||!token.matches("[a-f0-9]{32}")){msg("Invalid invitation link.");return;}acceptParentLink(u,token);}).show();});
-            button("Set parent PIN",()->withLocalPin(()->setupPin(null)));
+            button("Set parent PIN",()->{if(PinStore.exists(this))withLocalPin(()->setupPin(null));else setupPin(null);});
             button("Enable family controls",()->{
                 if(!uidOk(childParent)){msg("Pair first.");return;}
                 if(!PinStore.exists(this)){setupPin(()->enableControls());return;}withLocalPin(()->enableControls());
@@ -489,12 +489,28 @@ public class MainActivity extends Activity {
             button("Usage access permission",()->startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
             button("Brightness permission",()->startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,android.net.Uri.parse("package:"+getPackageName()))));
             button("Notification permission",()->{if(android.os.Build.VERSION.SDK_INT>=33)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},72);else startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName()));});
+            button("Enable app internet filter",()->{if(!uidOk(childParent)){msg("Pair first.");return;}if(!PinStore.exists(this))setupPin(()->enableFirewall());else withLocalPin(()->enableFirewall());});
+            button("Stop app internet filter",()->stopFirewall());
             button("Stop family controls",()->{getSharedPreferences("family_control",0).edit().remove("parent").apply();msg("Controls stopped. You can disable Family Controls in Android Accessibility settings.");});
             button("Unlink and erase family data",()->withLocalPin(()->unlinkChild(u)));
             button("Check for updates",()->checkForUpdate(true));
             label("The PIN protects unlinking in this app, not Android's uninstall button. Android settings and emergency access remain available.",13,0xffaaaaaa);
         }
     }
+    void enableFirewall(){
+        if(BuildConfig.IS_PARENT||!uidOk(childParent)){msg("Pair first.");return;}
+        new AlertDialog.Builder(this).setTitle("Enable local internet filter?").setMessage("Android will ask for VPN permission. Only selected eligible apps are routed into this local filter; their network packets are discarded, not read for content, saved or sent to a server. Other apps retain normal access. Only one VPN can run at a time. Keep notifications enabled. You may stop the filter from Settings.").setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,i)->{
+            Intent consent=android.net.VpnService.prepare(this);
+            getSharedPreferences("family_control",0).edit().putString("vpn_parent",childParent).apply();
+            if(consent!=null)startActivityForResult(consent,73);else startFirewall();
+        }).show();
+    }
+    Intent firewallIntent(){return new Intent().setClassName(this,"com.japz.family360.FamilyFirewallService");}
+    void startFirewall(){
+        if(BuildConfig.IS_PARENT||!getSharedPreferences("family_control",0).getString("vpn_parent","").matches("[A-Za-z0-9_-]{20,128}"))return;
+        try{startForegroundService(firewallIntent());msg("Internet filter starting. Check the visible notification.");}catch(Exception e){msg("Cannot start VPN. Check Android VPN and notification permissions.");}
+    }
+    void stopFirewall(){getSharedPreferences("family_control",0).edit().remove("vpn_parent").apply();if(!BuildConfig.IS_PARENT)stopService(firewallIntent());msg("Internet filter stopped.");}
     void enableControls(){
         if(!uidOk(childParent)){msg("Pair first.");return;}
         new AlertDialog.Builder(this).setTitle("Enable Family Controls?").setMessage("With your parent present, enable the visible Family Controls accessibility service. It uses foreground app package names and usage totals to apply agreed time limits and send reports. It does not read messages, passwords or screen contents. Device locking is one-time, and system settings and emergency calls stay accessible. You can stop the service in Android Settings.").setNegativeButton("Cancel",null).setPositiveButton("Enable",(d,i)->{
@@ -515,7 +531,7 @@ public class MainActivity extends Activity {
         if(!uidOk(childParent)){msg("No linked parent.");return;}
         String p=childParent,id=u.getUid();
         new AlertDialog.Builder(this).setTitle("Disconnect family?").setMessage("Stop controls and erase shared family data.").setNegativeButton("Cancel",null).setPositiveButton("Disconnect",(d,i)->{
-            getSharedPreferences("family_control",0).edit().remove("parent").apply();Map<String,Object> m=new HashMap<>();m.put("links/"+id,null);m.put("status/"+id,null);m.put("goals/"+id,null);m.put("familyPlans/"+id+"/"+p,null);m.put("familyLocations/"+id+"/"+p,null);clearExtras(m,id,p);
+            getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").apply();stopService(firewallIntent());Map<String,Object> m=new HashMap<>();m.put("links/"+id,null);m.put("status/"+id,null);m.put("goals/"+id,null);m.put("familyPlans/"+id+"/"+p,null);m.put("familyLocations/"+id+"/"+p,null);clearExtras(m,id,p);
             db.updateChildren(m).addOnSuccessListener(x->{childParent="";render();msg("Family disconnected.");}).addOnFailureListener(this::error);
         }).show();
     }
@@ -553,16 +569,26 @@ public class MainActivity extends Activity {
     }
     void deviceControls(FirebaseUser u,String id){
         if(!uidOk(id)){msg("Connect a child first.");return;}
-        new AlertDialog.Builder(this).setTitle("Device controls").setItems(new String[]{"Brightness (10–100%)","Media volume (0–100%)","Lock screen once","Per-app internet blocking (not available)"},(d,i)->{
+        new AlertDialog.Builder(this).setTitle("Device controls").setItems(new String[]{"Brightness (10–100%)","Media volume (0–100%)","Lock screen once","Per-app internet access"},(d,i)->{
             if(i==0)controlNumber(u,id,"brightness","Brightness",100,10,"Brightness percent");
             else if(i==1)controlNumber(u,id,"volume","Media volume",100,0,"Media volume percent");
             else if(i==2)new AlertDialog.Builder(this).setTitle("Lock screen once?").setMessage("The child can unlock with their normal Android credential. Emergency access remains available.").setNegativeButton("Cancel",null).setPositiveButton("Lock",(q,k)->controls(u,id).child("lockAt").setValue(ServerValue.TIMESTAMP).addOnSuccessListener(x->msg("Lock command sent.")).addOnFailureListener(this::error)).show();
-            else msg("Per-app internet blocking needs a separate VPN permission and service.");
+            else internetApps(u,id);
         }).show();
     }
     void controlStatus(FirebaseUser u,String id){
         if(!uidOk(id)){msg("Connect a child first.");return;}
         db.child("controlReports").child(id).child(u.getUid()).get().addOnSuccessListener(data->{if(!active)return;Long ts=data.child("updatedAt").getValue(Long.class);String state=data.child("state").getValue(String.class);new AlertDialog.Builder(this).setTitle("Child controls status").setMessage(ts==null?"No control service report yet. Enable permissions on child phone.":state+"\nLast report: "+new Date(ts)+"\nIf the report is old, the service may be offline or disabled.").setPositiveButton("Close",null).show();}).addOnFailureListener(this::error);
+    }
+    void internetApps(FirebaseUser u,String id){
+        if(!uidOk(id)){msg("Connect a child first.");return;}
+        db.child("controlReports").child(id).child(u.getUid()).child("apps").get().addOnSuccessListener(data->{if(!active)return;ArrayList<String> keys=new ArrayList<>(),names=new ArrayList<>();for(DataSnapshot item:data.getChildren()){String n=item.child("name").getValue(String.class);if(n!=null&&item.getKey()!=null){keys.add(item.getKey());names.add(n);}}
+            if(keys.isEmpty()){msg("Enable child family controls first to get the app list.");return;}
+            new AlertDialog.Builder(this).setTitle("Internet access • selected apps").setItems(names.toArray(new String[0]),(d,i)->{
+                DatabaseReference ref=controls(u,id).child("internet").child(keys.get(i));
+                ref.get().addOnSuccessListener(old->{if(!active)return;boolean blocked=Boolean.TRUE.equals(old.getValue(Boolean.class));new AlertDialog.Builder(this).setTitle(names.get(i)).setMessage((blocked?"Internet block requested":"Internet allowed")+"\nThe child must enable the local VPN filter.").setNegativeButton("Cancel",null).setPositiveButton(blocked?"Allow internet":"Block internet",(q,k)->ref.setValue(blocked?null:true).addOnSuccessListener(x->msg("Internet policy saved. Check child VPN notification.")).addOnFailureListener(this::error)).show();}).addOnFailureListener(this::error);
+            }).setNegativeButton("Close",null).show();
+        }).addOnFailureListener(this::error);
     }
     void controlApps(FirebaseUser u,String id){
         if(!uidOk(id)){msg("Connect a child first.");return;}

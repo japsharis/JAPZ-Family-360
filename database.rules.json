@@ -232,6 +232,11 @@
           },
           "$other": {
             ".validate": false
+          },
+          "internet": {
+            "$pkg": {
+              ".validate": "$pkg.matches(/^[A-Za-z0-9_~]+$/) && $pkg.length <= 180 && newData.val() === true"
+            }
           }
         }
       }

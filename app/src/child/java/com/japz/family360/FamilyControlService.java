@@ -15,7 +15,9 @@ import java.util.*;
 
 public final class FamilyControlService extends AccessibilityService {
     private final Handler handler=new Handler(Looper.getMainLooper());
-    private DatabaseReference linkRef, policyRef;
+    private DatabaseReference linkRef, policyRef, connectionRef;
+    private ValueEventListener connectionListener;
+    private boolean online=false;
     private ValueEventListener linkListener, policyListener;
     private String child="", parent="", foreground="";
     private boolean linked=false, ready=false, alive=false, reportPending=false;
@@ -32,6 +34,7 @@ public final class FamilyControlService extends AccessibilityService {
         super.onServiceConnected();if(BuildConfig.IS_PARENT){disableSelf();return;}
         alive=true;NotificationManager nm=getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Visible family controls",NotificationManager.IMPORTANCE_LOW));
+        connectionRef=FirebaseDatabase.getInstance().getReference(".info/connected");connectionListener=new ValueEventListener(){public void onDataChange(DataSnapshot s){online=Boolean.TRUE.equals(s.getValue(Boolean.class));}public void onCancelled(DatabaseError e){online=false;}};connectionRef.addValueEventListener(connectionListener);
         handler.post(tick);
     }
     boolean enabled(){
@@ -68,17 +71,17 @@ public final class FamilyControlService extends AccessibilityService {
     }
     void detachPolicy(){if(policyRef!=null&&policyListener!=null)policyRef.removeEventListener(policyListener);policyRef=null;policyListener=null;policy=null;ready=false;lastBrightness=null;lastVolume=null;}
     void detach(){if(linkRef!=null&&linkListener!=null)linkRef.removeEventListener(linkListener);linkRef=null;linkListener=null;detachPolicy();linked=false;child="";parent="";lastReport=0;apps.clear();lastCatalog=0;}
-    void catalog(){
-        PackageManager pm=getPackageManager();apps.clear();Set<String> excluded=new HashSet<>();
-        excluded.add(getPackageName());excluded.add("com.japz.family360.parent");excluded.add("com.android.settings");excluded.add("com.android.systemui");
+    void catalog(){apps.clear();apps.putAll(eligibleApps(this));}
+    static Map<String,String> eligibleApps(Context context){
+        PackageManager pm=context.getPackageManager();Map<String,String> result=new HashMap<>();Set<String> excluded=new HashSet<>();
+        excluded.add(context.getPackageName());excluded.add("com.japz.family360.parent");excluded.add("com.android.settings");excluded.add("com.android.systemui");
         for(Intent i:new Intent[]{new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),new Intent(Intent.ACTION_DIAL,android.net.Uri.parse("tel:")),new Intent(Intent.ACTION_SENDTO,android.net.Uri.parse("smsto:"))})for(ResolveInfo r:pm.queryIntentActivities(i,0))if(r.activityInfo!=null)excluded.add(r.activityInfo.packageName);
-        // Only user-installed launchable apps; never control system, emergency, settings or core communication packages.
         for(ResolveInfo r:pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)){
             if(r.activityInfo==null)continue;ApplicationInfo a=r.activityInfo.applicationInfo;String pkg=a.packageName;
             if(excluded.contains(pkg)||(a.flags&(ApplicationInfo.FLAG_SYSTEM|ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))!=0||!pkg.matches("[A-Za-z0-9_.]+")||pkg.length()>180)continue;
             if(pkg.toLowerCase(Locale.ROOT).matches(".*(emergency|dialer|telecom|contacts|permissioncontroller|medical|health|sos).*"))continue;
-            String name=r.loadLabel(pm).toString();apps.put(pkg,name.substring(0,Math.min(100,name.length())));if(apps.size()>=120)break;
-        }
+            String name=r.loadLabel(pm).toString();result.put(pkg,name.substring(0,Math.min(100,name.length())));if(result.size()>=120)break;
+        }return result;
     }
     boolean measure(){
         AppOpsManager ops=getSystemService(AppOpsManager.class);if(ops.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,android.os.Process.myUid(),getPackageName())!=AppOpsManager.MODE_ALLOWED){usage.clear();totalMs=0;return false;}
@@ -88,7 +91,7 @@ public final class FamilyControlService extends AccessibilityService {
         for(String pkg:apps.keySet()){UsageStats x=stats.get(pkg);long ms=x==null?0:Math.max(0,x.getTotalTimeInForeground());usage.put(pkg,ms);totalMs+=ms;}return true;
     }
     Long number(DataSnapshot d){try{return d.getValue(Long.class);}catch(Exception e){return null;}}
-    boolean permitted(){return linked&&ready&&policy!=null&&enabled()&&parent.equals(getSharedPreferences("family_control",0).getString("parent",""));}
+    boolean permitted(){return online&&linked&&ready&&policy!=null&&enabled()&&parent.equals(getSharedPreferences("family_control",0).getString("parent",""));}
     void enforce(String pkg){
         if(!permitted()||!apps.containsKey(pkg)||!usage.containsKey(pkg))return;
         DataSnapshot a=policy.child("apps").child(pkg.replace('.','~'));
@@ -115,5 +118,5 @@ public final class FamilyControlService extends AccessibilityService {
     }
     @Override public void onAccessibilityEvent(AccessibilityEvent event){if(event==null||event.getPackageName()==null)return;if(event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){foreground=event.getPackageName().toString();enforce(foreground);}}
     @Override public void onInterrupt(){ready=false;}
-    @Override public void onDestroy(){alive=false;handler.removeCallbacksAndMessages(null);detach();getSystemService(NotificationManager.class).cancel(702);super.onDestroy();}
+    @Override public void onDestroy(){alive=false;handler.removeCallbacksAndMessages(null);if(connectionRef!=null&&connectionListener!=null)connectionRef.removeEventListener(connectionListener);detach();getSystemService(NotificationManager.class).cancel(702);super.onDestroy();}
 }
