@@ -48,6 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -z "$SIGNING_BUNDLE" ]]; then
+            echo "::warning::Permanent signing secret is missing; public release will not be published."
             echo "Preview signing only. Add JAPZ_SIGNING_BUNDLE to repository Actions secrets to enable public releases." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
@@ -72,6 +73,7 @@ jobs:
           PY
           export JAPZ_BUNDLE_PASSWORD="$(python3 -c 'import os,json;print(json.loads(os.environ["SIGNING_BUNDLE"])["password"])')"
           keytool -list -keystore "$RUNNER_TEMP/japz-signing.jks" -storepass:env JAPZ_BUNDLE_PASSWORD >/dev/null
+          echo "Permanent signing configured and keystore validated."
           echo "Permanent signing configured." >> "$GITHUB_STEP_SUMMARY"
       - run: gradle --no-daemon :app:assembleParentDebug :app:assembleChildDebug
       - run: |
