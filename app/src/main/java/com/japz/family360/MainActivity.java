@@ -699,50 +699,98 @@ public class MainActivity extends Activity {
         }).addOnFailureListener(this::error);
     }
     void controlApps(FirebaseUser u,String id){installedApps(u,id);}
-    void installedApps(FirebaseUser u,String id){
+    GradientDrawable appsOutline(int radius,int border,int fill){
+        GradientDrawable d=new GradientDrawable();d.setColor(fill);d.setCornerRadius(dp(radius));d.setStroke(dp(1),border);return d;
+    }
+    Dialog appsDialog(LinearLayout layout,boolean tall){
+        Dialog d=new Dialog(this);d.requestWindowFeature(Window.FEATURE_NO_TITLE);d.setContentView(layout);
+        Window window=d.getWindow();
+        if(window!=null){window.setBackgroundDrawableResource(android.R.color.transparent);window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);window.setDimAmount(.72f);window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);}
+        d.setCanceledOnTouchOutside(false);d.show();
+        int width=Math.min(getResources().getDisplayMetrics().widthPixels-dp(24),dp(520));
+        if(window!=null){int height=tall?(int)(getResources().getDisplayMetrics().heightPixels*.84f):WindowManager.LayoutParams.WRAP_CONTENT;window.setLayout(width,height);window.setGravity(Gravity.CENTER);}
+        return d;
+    }
+    LinearLayout appsSurface(){
+        LinearLayout layout=new LinearLayout(this);layout.setOrientation(1);layout.setPadding(dp(14),dp(16),dp(14),dp(14));
+        GradientDrawable frame=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff30291d,0xff191713,0xff10100e});frame.setCornerRadius(dp(25));frame.setStroke(dp(2),gold);layout.setBackground(frame);layout.setFocusableInTouchMode(true);layout.requestFocus();return layout;
+    }
+    void appsHeader(LinearLayout layout,String title,String sub){
+        LinearLayout row=new LinearLayout(this);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(0,0,0,dp(12));
+        FrameLayout tile=new FrameLayout(this);tile.setBackground(appsOutline(14,0xffa5813c,0xff3b301d));FeatureIcon icon=new FeatureIcon(2);FrameLayout.LayoutParams iconParams=new FrameLayout.LayoutParams(dp(30),dp(30),Gravity.CENTER);tile.addView(icon,iconParams);row.addView(tile,new LinearLayout.LayoutParams(dp(50),dp(50)));
+        LinearLayout words=new LinearLayout(this);words.setOrientation(1);words.setPadding(dp(12),0,0,0);words.addView(graphicText(title,22,white,true));TextView subtitle=graphicText(sub,12,0xffc8c3b8,false);subtitle.setPadding(0,dp(4),0,0);words.addView(subtitle);row.addView(words,new LinearLayout.LayoutParams(0,-2,1));layout.addView(row);
+    }
+    Button appsAction(String name,boolean primary,Runnable action){
+        Button b=graphicButton(name,action);if(!primary){b.setBackground(appsOutline(22,gold,0xff1c1a16));b.setTextColor(white);}else{GradientDrawable d=goldButton();d.setCornerRadius(dp(22));b.setBackground(d);}return b;
+    }
+    void appsFooter(LinearLayout layout,Button left,Button right){
+        LinearLayout footer=new LinearLayout(this);footer.setGravity(Gravity.CENTER_VERTICAL);footer.setPadding(0,dp(12),0,0);
+        LinearLayout.LayoutParams l=new LinearLayout.LayoutParams(0,dp(46),1);l.rightMargin=dp(8);footer.addView(left,l);footer.addView(right,new LinearLayout.LayoutParams(0,dp(46),1));layout.addView(footer);
+    }
+    void installedApps(FirebaseUser u,String id){installedApps(u,id,"",0);}
+    void installedApps(FirebaseUser u,String id,String query,int filterIndex){
         if(!uidOk(id)){msg("Connect a child first.");return;}
         DatabaseReference base=db.child("installedApps").child(id).child(u.getUid());
         base.get().addOnSuccessListener(catalog->db.child("controlReports").child(id).child(u.getUid()).get().addOnSuccessListener(report->controls(u,id).get().addOnSuccessListener(policy->{
             if(!active)return;
-            DataSnapshot items=catalog.child("apps");boolean legacy=!items.exists();if(legacy)items=report.child("apps");
-            ArrayList<String> keys=new ArrayList<>();HashMap<String,DataSnapshot> appData=new HashMap<>();for(DataSnapshot item:items.getChildren())if(item.getKey()!=null&&item.child("name").exists()){keys.add(item.getKey());appData.put(item.getKey(),item);}
-            if(keys.isEmpty()){msg("No inventory yet. Complete permission setup on the child app.");return;}
+            DataSnapshot items=catalog.child("apps");final boolean legacy=!items.exists();if(legacy)items=report.child("apps");
+            ArrayList<String> keys=new ArrayList<>();HashMap<String,DataSnapshot> appData=new HashMap<>();
+            for(DataSnapshot item:items.getChildren())if(item.getKey()!=null&&item.child("name").exists()){keys.add(item.getKey());appData.put(item.getKey(),item);}
             keys.sort((x,y)->String.valueOf(appData.get(x).child("name").getValue()).compareToIgnoreCase(String.valueOf(appData.get(y).child("name").getValue())));
-            LinearLayout layout=new LinearLayout(this);layout.setOrientation(1);layout.setPadding(dp(14),dp(8),dp(14),dp(8));
-            TextView info=new TextView(this);Long stamp=catalog.child("updatedAt").getValue(Long.class);info.setText(keys.size()+" apps • "+(legacy?"Limited V7 report":stamp==null?"Inventory available":"Last sync "+new Date(stamp)));layout.addView(info);
-            EditText search=dialogField("Search apps or package name",false);layout.addView(search);
-            Spinner filter=new Spinner(this);filter.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"All installed apps","Controllable","Blocked","Protected / read-only"}));layout.addView(filter);
-            ListView list=new ListView(this);layout.addView(list,new LinearLayout.LayoutParams(-1,dp(355)));
-            final boolean oldReport=legacy;ArrayList<String> shown=new ArrayList<>();
+            LinearLayout layout=appsSurface();Long stamp=catalog.child("updatedAt").getValue(Long.class);
+            String sync=legacy?"Limited usage report":stamp==null?"Awaiting child sync":"Last sync "+new java.text.SimpleDateFormat("dd MMM, HH:mm",Locale.getDefault()).format(new Date(stamp));
+            appsHeader(layout,"Installed apps",keys.size()+" apps  •  "+sync);
+            LinearLayout searchBox=new LinearLayout(this);searchBox.setGravity(Gravity.CENTER_VERTICAL);searchBox.setPadding(dp(12),0,dp(8),0);searchBox.setBackground(appsOutline(24,0xffb78b42,0xff191815));
+            TextView searchIcon=graphicText("⌕",26,gold,true);searchBox.addView(searchIcon);
+            EditText search=new EditText(this);search.setSingleLine(true);search.setTextSize(14);search.setTextColor(white);search.setHintTextColor(0xffa6a199);search.setHint("Search apps or package name");search.setBackgroundColor(android.graphics.Color.TRANSPARENT);search.setPadding(dp(8),0,0,0);search.setText(query);searchBox.addView(search,new LinearLayout.LayoutParams(0,dp(46),1));layout.addView(searchBox);
+            Spinner filter=new Spinner(this);filter.setPadding(dp(12),0,dp(10),0);filter.setBackground(appsOutline(22,0xff967037,0xff2b2418));
+            String[] labels={"All installed apps","Controllable","Blocked","Protected / read-only","Allowed"};
+            filter.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,labels));
+            LinearLayout.LayoutParams filterLp=new LinearLayout.LayoutParams(-1,dp(44));filterLp.setMargins(0,dp(8),0,dp(8));layout.addView(filter,filterLp);filter.setSelection(Math.min(labels.length-1,Math.max(0,filterIndex)));
+            TextView count=graphicText("",11,0xffb8b0a1,false);count.setPadding(dp(3),0,0,dp(5));layout.addView(count);
+            ListView list=new ListView(this);list.setDivider(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));list.setDividerHeight(dp(6));list.setVerticalScrollBarEnabled(true);list.setCacheColorHint(android.graphics.Color.TRANSPARENT);layout.addView(list,new LinearLayout.LayoutParams(-1,0,1));
+            TextView empty=graphicText("No matching apps",14,0xffb8b0a1,false);empty.setGravity(Gravity.CENTER);empty.setPadding(0,dp(24),0,dp(24));empty.setVisibility(View.GONE);layout.addView(empty,new LinearLayout.LayoutParams(-1,0,1));list.setEmptyView(empty);
+            ArrayList<String> shown=new ArrayList<>();android.util.LruCache<String,android.graphics.Bitmap> icons=new android.util.LruCache<>(96);
             android.widget.BaseAdapter adapter=new android.widget.BaseAdapter(){
                 public int getCount(){return shown.size();}public Object getItem(int i){return shown.get(i);}public long getItemId(int i){return i;}
                 public View getView(int pos,View old,android.view.ViewGroup parent){
-                    String key=shown.get(pos);DataSnapshot item=appData.get(key);boolean allowed=oldReport||Boolean.TRUE.equals(item.child("controllable").getValue(Boolean.class));
-                    LinearLayout row=new LinearLayout(MainActivity.this);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(0,dp(9),0,dp(9));
-                    ImageView icon=new ImageView(MainActivity.this);icon.setImageResource(R.drawable.japz_mark);String raw=item.child("icon").getValue(String.class);
-                    if(raw!=null&&raw.length()<=8192)try{byte[] bytes=android.util.Base64.decode(raw,android.util.Base64.DEFAULT);android.graphics.BitmapFactory.Options opt=new android.graphics.BitmapFactory.Options();opt.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,opt);if(opt.outWidth>0&&opt.outHeight>0&&opt.outWidth<=64&&opt.outHeight<=64){opt.inJustDecodeBounds=false;icon.setImageBitmap(android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,opt));}}catch(Exception ignored){}
-                    row.addView(icon,new LinearLayout.LayoutParams(dp(38),dp(38)));LinearLayout texts=new LinearLayout(MainActivity.this);texts.setOrientation(1);texts.setPadding(dp(10),0,0,0);
-                    TextView name=new TextView(MainActivity.this);name.setText(item.child("name").getValue(String.class));name.setTextColor(white);name.setTextSize(16);texts.addView(name);
-                    Long m=report.child("apps").child(key).child("minutes").getValue(Long.class);boolean blocked=Boolean.TRUE.equals(policy.child("apps").child(key).child("blocked").getValue(Boolean.class));boolean net=Boolean.TRUE.equals(policy.child("internet").child(key).getValue(Boolean.class));Long limit=policy.child("apps").child(key).child("limit").getValue(Long.class);
-                    TextView detail=new TextView(MainActivity.this);detail.setTextColor(gold);detail.setText(!allowed?"Protected / read-only":(m==null?"Usage unavailable":duration(m))+" • "+(blocked?"Blocked":"Allowed")+(net?" • Internet blocked":"")+(limit!=null&&limit>=0?" • Limit "+limit+"m":""));texts.addView(detail);
-                    row.addView(texts,new LinearLayout.LayoutParams(0,-2,1));return row;
+                    String key=shown.get(pos);DataSnapshot item=appData.get(key);boolean eligible=legacy||Boolean.TRUE.equals(item.child("controllable").getValue(Boolean.class));
+                    DataSnapshot app=policy.child("apps").child(key);boolean blocked=Boolean.TRUE.equals(app.child("blocked").getValue(Boolean.class));boolean net=Boolean.TRUE.equals(policy.child("internet").child(key).getValue(Boolean.class));Long limit=app.child("limit").getValue(Long.class);Long m=report.child("apps").child(key).child("minutes").getValue(Long.class);
+                    LinearLayout row=new LinearLayout(MainActivity.this);row.setGravity(Gravity.CENTER_VERTICAL);row.setMinimumHeight(dp(64));row.setPadding(dp(8),dp(8),dp(8),dp(8));row.setBackground(appsOutline(13,0xff3c352a,0xff24211c));
+                    ImageView icon=new ImageView(MainActivity.this);icon.setImageResource(R.drawable.japz_mark);android.graphics.Bitmap bitmap=icons.get(key);
+                    if(bitmap==null){String raw=item.child("icon").getValue(String.class);if(raw!=null&&raw.length()<=8192)try{byte[] bytes=android.util.Base64.decode(raw,android.util.Base64.DEFAULT);android.graphics.BitmapFactory.Options opt=new android.graphics.BitmapFactory.Options();opt.inJustDecodeBounds=true;android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,opt);if(opt.outWidth>0&&opt.outHeight>0&&opt.outWidth<=64&&opt.outHeight<=64){opt.inJustDecodeBounds=false;bitmap=android.graphics.BitmapFactory.decodeByteArray(bytes,0,bytes.length,opt);if(bitmap!=null)icons.put(key,bitmap);}}catch(Exception ignored){}}
+                    if(bitmap!=null)icon.setImageBitmap(bitmap);icon.setScaleType(ImageView.ScaleType.FIT_CENTER);row.addView(icon,new LinearLayout.LayoutParams(dp(40),dp(40)));
+                    LinearLayout texts=new LinearLayout(MainActivity.this);texts.setOrientation(1);texts.setPadding(dp(9),0,dp(5),0);TextView name=graphicText(item.child("name").getValue(String.class),14,white,true);name.setMaxLines(2);texts.addView(name);
+                    String detail=!eligible?"System / read-only":(m==null?"Usage unavailable":"◷ "+duration(m))+(limit!=null&&limit>=0?" • "+duration(limit)+" limit":"")+(net?" • Internet restricted":"");
+                    TextView description=graphicText(detail,11,0xffc8c3b8,false);description.setMaxLines(2);description.setPadding(0,dp(3),0,0);texts.addView(description);row.addView(texts,new LinearLayout.LayoutParams(0,-2,1));
+                    String state=!eligible?"Protected":blocked?"Blocked":"Allowed";int color=blocked&&eligible?0xffeeb7a2:gold;TextView badge=graphicText(state,11,color,true);badge.setGravity(Gravity.CENTER);badge.setPadding(dp(7),dp(5),dp(7),dp(5));badge.setBackground(appsOutline(16,blocked&&eligible?0xff96604e:0xff9b7838,0xff1d1a15));row.addView(badge);
+                    return row;
                 }
             };
             list.setAdapter(adapter);
-            Runnable refresh=()->{shown.clear();String q=val(search).toLowerCase(Locale.ROOT);int mode=filter.getSelectedItemPosition();for(String k:keys){DataSnapshot item=appData.get(k);boolean eligible=oldReport||Boolean.TRUE.equals(item.child("controllable").getValue(Boolean.class));boolean blocked=Boolean.TRUE.equals(policy.child("apps").child(k).child("blocked").getValue(Boolean.class));String n=String.valueOf(item.child("name").getValue());if((n+" "+k.replace('~','.')).toLowerCase(Locale.ROOT).contains(q)&&(mode==0||mode==1&&eligible||mode==2&&eligible&&blocked||mode==3&&!eligible))shown.add(k);}adapter.notifyDataSetChanged();};
+            Runnable refresh=()->{shown.clear();String q=val(search).toLowerCase(Locale.ROOT);int mode=filter.getSelectedItemPosition();for(String k:keys){DataSnapshot item=appData.get(k);boolean eligible=legacy||Boolean.TRUE.equals(item.child("controllable").getValue(Boolean.class));boolean blocked=Boolean.TRUE.equals(policy.child("apps").child(k).child("blocked").getValue(Boolean.class));String n=String.valueOf(item.child("name").getValue());if((n+" "+k.replace('~','.')).toLowerCase(Locale.ROOT).contains(q)&&(mode==0||mode==1&&eligible||mode==2&&eligible&&blocked||mode==3&&!eligible||mode==4&&eligible&&!blocked))shown.add(k);}count.setText(shown.size()+" of "+keys.size()+" apps • Saved policy");empty.setText(keys.isEmpty()?"No inventory yet. Complete child setup.":"No matching apps");adapter.notifyDataSetChanged();};
             search.addTextChangedListener(new android.text.TextWatcher(){public void beforeTextChanged(CharSequence t,int st,int c,int a){}public void onTextChanged(CharSequence t,int st,int before,int count){refresh.run();}public void afterTextChanged(android.text.Editable e){}});
             filter.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onItemSelected(android.widget.AdapterView<?> p,View v,int i,long l){refresh.run();}public void onNothingSelected(android.widget.AdapterView<?> p){}});
-            list.setOnItemClickListener((par,v,pos,rowId)->{String key=shown.get(pos);DataSnapshot item=appData.get(key);String name=item.child("name").getValue(String.class);boolean eligible=oldReport||Boolean.TRUE.equals(item.child("controllable").getValue(Boolean.class));if(!eligible){new AlertDialog.Builder(this).setTitle(name).setMessage(key.replace('~','.')+"\nProtected application. Blocking and time restrictions are unavailable.").setPositiveButton("Close",null).show();return;}appPolicyDialog(u,id,key,name);});
-            refresh.run();new AlertDialog.Builder(this).setTitle("Installed apps").setView(layout).setNegativeButton("Close",null).setPositiveButton("Refresh",(d,i)->installedApps(u,id)).show();
+            Dialog[] dialog={null};appsFooter(layout,appsAction("Close",false,()->{if(dialog[0]!=null)dialog[0].dismiss();}),appsAction("↻  Refresh",true,()->{String q=val(search);int mode=filter.getSelectedItemPosition();dialog[0].dismiss();installedApps(u,id,q,mode);}));
+            list.setOnItemClickListener((par,v,pos,rowId)->{String key=shown.get(pos);DataSnapshot item=appData.get(key);String name=item.child("name").getValue(String.class);boolean eligible=legacy||Boolean.TRUE.equals(item.child("controllable").getValue(Boolean.class));if(!eligible){new AlertDialog.Builder(this).setTitle(name).setMessage(key.replace('~','.')+"\nProtected application. Blocking and time restrictions are unavailable.").setPositiveButton("Close",null).show();return;}String q=val(search);int mode=filter.getSelectedItemPosition();dialog[0].dismiss();appPolicyDialog(u,id,key,name,()->installedApps(u,id,q,mode));});
+            refresh.run();dialog[0]=appsDialog(layout,true);
         }).addOnFailureListener(this::error)).addOnFailureListener(this::error)).addOnFailureListener(this::error);
     }
-    void appPolicyDialog(FirebaseUser u,String id,String key,String name){
+    void appPolicyDialog(FirebaseUser u,String id,String key,String name){appPolicyDialog(u,id,key,name,()->{});}
+    void appPolicyDialog(FirebaseUser u,String id,String key,String name,Runnable back){
         DatabaseReference ref=controls(u,id);ref.get().addOnSuccessListener(x->{if(!active)return;
-            LinearLayout layout=new LinearLayout(this);layout.setOrientation(1);layout.setPadding(dp(18),dp(10),dp(18),dp(10));
-            Switch block=new Switch(this);block.setText("Block app");block.setChecked(Boolean.TRUE.equals(x.child("apps").child(key).child("blocked").getValue(Boolean.class)));layout.addView(block);
-            Switch internet=new Switch(this);internet.setText("Block internet (requires child VPN)");internet.setChecked(Boolean.TRUE.equals(x.child("internet").child(key).getValue(Boolean.class)));layout.addView(internet);
-            EditText limit=dialogField("Daily minutes; -1 unlimited",false);limit.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_SIGNED);Long old=x.child("apps").child(key).child("limit").getValue(Long.class);limit.setText(old==null?"-1":old.toString());layout.addView(limit);
-            new AlertDialog.Builder(this).setTitle(name).setMessage(key.replace('~','.')).setView(layout).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,i)->{try{int n=Integer.parseInt(val(limit));if(n<-1||n>1440)throw new Exception();Map<String,Object> m=new HashMap<>();m.put("apps/"+key+"/blocked",block.isChecked());m.put("apps/"+key+"/limit",n);m.put("internet/"+key,internet.isChecked()?true:null);ref.updateChildren(m).addOnSuccessListener(y->msg("App policy saved. Child permissions required.")).addOnFailureListener(this::error);}catch(Exception ex){msg("Enter -1 to 1440 minutes.");}}).show();
+            LinearLayout layout=appsSurface();appsHeader(layout,name,key.replace('~','.'));
+            LinearLayout blockCard=nestedCard(layout);Switch block=new Switch(this);block.setText("Block app");block.setTextColor(white);block.setChecked(Boolean.TRUE.equals(x.child("apps").child(key).child("blocked").getValue(Boolean.class)));blockCard.addView(block);cardText(blockCard,"Prevent use of this eligible app when child controls are active.",12,0xffc8c3b8,false);
+            LinearLayout netCard=nestedCard(layout);Switch internet=new Switch(this);internet.setText("Block internet");internet.setTextColor(white);internet.setChecked(Boolean.TRUE.equals(x.child("internet").child(key).getValue(Boolean.class)));netCard.addView(internet);cardText(netCard,"Requires the local VPN filter on the child device.",12,0xffc8c3b8,false);
+            for(Switch sw:new Switch[]{block,internet}){sw.setThumbTintList(new android.content.res.ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{0xffffdf96,0xffb2ada3}));sw.setTrackTintList(new android.content.res.ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{0xffbb8e3d,0xff55514c}));}
+            LinearLayout limitCard=nestedCard(layout);cardText(limitCard,"Daily app limit",16,white,true);Long old=x.child("apps").child(key).child("limit").getValue(Long.class);int initial=old==null?-1:old.intValue();
+            Switch unlimited=new Switch(this);unlimited.setText("Unlimited time");unlimited.setTextColor(white);unlimited.setChecked(initial<0);limitCard.addView(unlimited);
+            LinearLayout time=new LinearLayout(this);time.setGravity(Gravity.CENTER_VERTICAL);Spinner hours=new Spinner(this),minutes=new Spinner(this);
+            ArrayList<String> hh=new ArrayList<>(),mm=new ArrayList<>();for(int i=0;i<=24;i++)hh.add(i+" h");for(int i=0;i<60;i++)mm.add(i+" m");
+            hours.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,hh));minutes.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,mm));hours.setSelection(Math.max(0,initial)/60);minutes.setSelection(Math.max(0,initial)%60);time.addView(hours,new LinearLayout.LayoutParams(0,dp(44),1));time.addView(minutes,new LinearLayout.LayoutParams(0,dp(44),1));limitCard.addView(time);time.setVisibility(initial<0?View.GONE:View.VISIBLE);unlimited.setOnCheckedChangeListener((v,on)->time.setVisibility(on?View.GONE:View.VISIBLE));
+            Dialog[] dialog={null};boolean[] saving={false};TextView feedback=graphicText("",12,gold,false);layout.addView(feedback);
+            appsFooter(layout,appsAction("Cancel",false,()->{if(!saving[0]){dialog[0].dismiss();back.run();}}),appsAction("Save policy",true,()->{if(saving[0])return;int n=unlimited.isChecked()?-1:Math.min(1440,hours.getSelectedItemPosition()*60+minutes.getSelectedItemPosition());Map<String,Object> changes=new HashMap<>();changes.put("apps/"+key+"/blocked",block.isChecked());changes.put("apps/"+key+"/limit",n);changes.put("internet/"+key,internet.isChecked()?true:null);saving[0]=true;feedback.setText("Saving…");ref.updateChildren(changes).addOnSuccessListener(y->{saving[0]=false;dialog[0].dismiss();if(active){msg("App policy saved.");back.run();}}).addOnFailureListener(e->{saving[0]=false;feedback.setText("Could not save. Check connection and permissions.");});}));
+            dialog[0]=appsDialog(layout,false);
         }).addOnFailureListener(this::error);
     }
     void shareNow(String id,boolean manual){
