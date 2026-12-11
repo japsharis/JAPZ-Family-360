@@ -22,7 +22,8 @@ public final class FamilyControlService extends AccessibilityService {
     private String child="", parent="", foreground="";
     private boolean linked=false, ready=false, alive=false, reportPending=false;
     private DataSnapshot policy;
-    private long lastReport=0,lastHome=0,lastPolicyAt=0,lastLive=0,sessionStart=0;
+    private long lastReport=0,lastHome=0,lastPolicyAt=0,lastLive=0,sessionStart=0,lastReconnect=0;
+    private String syncError="";
     private String sessionApp="";private boolean livePending=false,livePublished=false,limitWasReached=false;
     private Integer lastBrightness,lastVolume;
     private final Map<String,String> apps=new HashMap<>();
@@ -33,10 +34,10 @@ public final class FamilyControlService extends AccessibilityService {
     private String lastInventorySignature="";
     private boolean inventoryPending=false;
     private static final String CHANNEL="family_control";
-    private final Runnable tick=new Runnable(){public void run(){if(!alive)return;try{sync();}catch(Exception ignored){ready=false;}handler.postDelayed(this,3000);}};
+    private final Runnable tick=new Runnable(){public void run(){if(!alive)return;try{sync();}catch(Exception e){android.util.Log.e("JAPZControls","Control cycle failed",e);syncError="Control cycle failed: "+e.getClass().getSimpleName();diagnostic(syncError);clearLimitDisplay();}handler.postDelayed(this,3000);}};
     @Override protected void onServiceConnected(){
         super.onServiceConnected();if(BuildConfig.IS_PARENT){disableSelf();return;}
-        alive=true;NotificationManager nm=getSystemService(NotificationManager.class);
+        alive=true;handler.removeCallbacks(tick);NotificationManager nm=getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Visible family controls",NotificationManager.IMPORTANCE_LOW));
         connectionRef=FirebaseDatabase.getInstance().getReference(".info/connected");connectionListener=new ValueEventListener(){public void onDataChange(DataSnapshot s){online=Boolean.TRUE.equals(s.getValue(Boolean.class));}public void onCancelled(DatabaseError e){online=false;}};connectionRef.addValueEventListener(connectionListener);
         handler.post(tick);
@@ -48,20 +49,21 @@ public final class FamilyControlService extends AccessibilityService {
         FirebaseUser u=FirebaseAuth.getInstance().getCurrentUser();
         String agreed=getSharedPreferences("family_control",0).getString("parent","");
         if(!enabled()||u==null||!u.isAnonymous()||!agreed.matches("[A-Za-z0-9_-]{20,128}")){
-            detach();getSystemService(NotificationManager.class).cancel(702);return;
+            detach();diagnostic(!enabled()?"Notifications disabled or service unavailable":u==null||!u.isAnonymous()?"Child sign-in unavailable":"Family controls not enabled by child");getSystemService(NotificationManager.class).cancel(702);return;
         }
         if(!u.getUid().equals(child)||!agreed.equals(parent)){
             detach();child=u.getUid();parent=agreed;attach();
         }
         Notification.Builder n=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_lock_idle_lock).setContentTitle("JAPZ Family Controls").setContentText("Visible family controls are enabled. Tap for settings.").setOngoing(true).setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT));
         getSystemService(NotificationManager.class).notify(702,n.build());
-        if(!linked||!ready){clearLimitDisplay();return;}
+        if(!linked||!ready){clearLimitDisplay();diagnostic(!online?"Firebase offline":!syncError.isEmpty()?syncError:!linked?"Waiting for family link":"Waiting for control policy");long retryNow=SystemClock.elapsedRealtime();if(online&&retryNow-lastReconnect>=15000L){lastReconnect=retryNow;String id=child,p=parent;detach();child=id;parent=p;attach();}return;}
         long now=SystemClock.elapsedRealtime();
         if(now-lastCatalog>10000||apps.isEmpty()){catalog();lastCatalog=now;}
         if(online&&permitted()&&parent.equals(getSharedPreferences("family_control",0).getString("inventory_parent",""))&&(lastInventory==0||now-lastInventory>=60000)){lastInventory=now;sendInventory();}
-        boolean measured=measure();
+        boolean measured=false;try{measured=measure();}catch(Exception e){usage.clear();totalMs=0;android.util.Log.w("JAPZControls","Usage measurement unavailable",e);}
+        diagnostic(!online?"Firebase offline":measured?"Connected • controls ready":"Usage access unavailable • app time limits inactive");
         applyDevice();
-        if(measured){updateLimitState();enforce(foreground);}else clearLimitDisplay();
+        if(measured)updateLimitState();else clearLimitDisplay();enforce(foreground);
         if(now-lastLive>=5000||lastLive==0){lastLive=now;reportLive(measured);}
         if(now-lastReport>60000||lastReport==0){lastReport=now;report(measured);}
     }
@@ -72,11 +74,11 @@ public final class FamilyControlService extends AccessibilityService {
             if(linkListener!=this)return;linked=p.equals(d.getValue(String.class));if(!linked){detachPolicy();return;}
             if(policyRef!=null)return;
             policyRef=FirebaseDatabase.getInstance().getReference("controls").child(id).child(p);
-            policyListener=new ValueEventListener(){public void onDataChange(DataSnapshot s){if(policyListener==this){policy=s;ready=true;lastPolicyAt=SystemClock.elapsedRealtime();}}public void onCancelled(DatabaseError e){if(policyListener==this){ready=false;policy=null;}}};policyRef.addValueEventListener(policyListener);
-        }public void onCancelled(DatabaseError e){if(linkListener==this){linked=false;detachPolicy();}}};linkRef.addValueEventListener(linkListener);
+            policyListener=new ValueEventListener(){public void onDataChange(DataSnapshot s){if(policyListener==this){policy=s;ready=true;syncError="";lastPolicyAt=SystemClock.elapsedRealtime();lastReport=0;handler.removeCallbacks(tick);handler.post(tick);}}public void onCancelled(DatabaseError e){if(policyListener==this){ready=false;policy=null;syncError="Control policy read failed ("+e.getCode()+")";diagnostic(syncError);}}};policyRef.addValueEventListener(policyListener);
+        }public void onCancelled(DatabaseError e){if(linkListener==this){linked=false;detachPolicy();syncError="Family link read failed ("+e.getCode()+")";diagnostic(syncError);}}};linkRef.addValueEventListener(linkListener);
     }
     void detachPolicy(){if(policyRef!=null&&policyListener!=null)policyRef.removeEventListener(policyListener);policyRef=null;policyListener=null;policy=null;ready=false;lastBrightness=null;lastVolume=null;}
-    void detach(){clearLive();clearLimitDisplay();limitWasReached=false;sessionApp="";sessionStart=0;if(linkRef!=null&&linkListener!=null)linkRef.removeEventListener(linkListener);linkRef=null;linkListener=null;detachPolicy();linked=false;child="";parent="";lastReport=0;lastLive=0;apps.clear();firstInstalled.clear();lastCatalog=0;lastInventory=0;lastInventorySignature="";inventoryPending=false;}
+    void detach(){clearLive();syncError="";clearLimitDisplay();limitWasReached=false;sessionApp="";sessionStart=0;if(linkRef!=null&&linkListener!=null)linkRef.removeEventListener(linkListener);linkRef=null;linkListener=null;detachPolicy();linked=false;child="";parent="";lastReport=0;lastLive=0;apps.clear();firstInstalled.clear();lastCatalog=0;lastInventory=0;lastInventorySignature="";inventoryPending=false;}
     void catalog(){apps.clear();apps.putAll(eligibleApps(this));firstInstalled.clear();for(String pkg:apps.keySet())try{firstInstalled.put(pkg,getPackageManager().getPackageInfo(pkg,0).firstInstallTime);}catch(Exception ignored){}}
     static Map<String,String> eligibleApps(Context context){
         PackageManager pm=context.getPackageManager();Map<String,String> result=new HashMap<>();Set<String> excluded=new HashSet<>();
@@ -133,12 +135,12 @@ public final class FamilyControlService extends AccessibilityService {
     Long number(DataSnapshot d){try{return d.getValue(Long.class);}catch(Exception e){return null;}}
     boolean permitted(){return online&&linked&&ready&&policy!=null&&enabled()&&parent.equals(getSharedPreferences("family_control",0).getString("parent",""));}
     void enforce(String pkg){
-        if(!permitted()||!apps.containsKey(pkg)||!usage.containsKey(pkg))return;
+        if(!permitted()||!apps.containsKey(pkg))return;
         if(Boolean.FALSE.equals(policy.child("familyEnabled").getValue(Boolean.class))||!screenAvailable())return;
         DataSnapshot a=policy.child("apps").child(pkg.replace('.','~'));
         Long limit=number(a.child("limit")),total=number(policy.child("total"));
         boolean overall=(dailyReached()||(Boolean.TRUE.equals(policy.child("paused").getValue(Boolean.class))&&!extraActive()))&&!alwaysAllowed(pkg);
-        boolean block=Boolean.TRUE.equals(a.child("blocked").getValue(Boolean.class))||(limit!=null&&limit>=0&&usage.get(pkg)>=limit*60000L)||overall;
+        boolean block=Boolean.TRUE.equals(a.child("blocked").getValue(Boolean.class))||(limit!=null&&limit>=0&&usage.containsKey(pkg)&&usage.get(pkg)>=limit*60000L)||overall;
         Long first=firstInstalled.get(pkg),since=number(policy.child("reviewSince")),approved=number(policy.child("approvedInstalls").child(pkg.replace('.','~')));if(first!=null&&since!=null&&first>=since&&!first.equals(approved))block=true;
         if(Boolean.TRUE.equals(policy.child("bedtimeEnabled").getValue(Boolean.class))){Long start=number(policy.child("bedtimeStart")),end=number(policy.child("bedtimeEnd"));int st=start==null?1260:start.intValue(),en=end==null?420:end.intValue();Calendar c=Calendar.getInstance();int n=c.get(Calendar.HOUR_OF_DAY)*60+c.get(Calendar.MINUTE);if(st!=en&&(st<en?n>=st&&n<en:n>=st||n<en))block=true;}
         long now=SystemClock.elapsedRealtime();if(block&&now-lastHome>2000){lastHome=now;performGlobalAction(GLOBAL_ACTION_HOME);android.widget.Toast.makeText(this,overall?"Daily limit or app pause active":"App restriction active",android.widget.Toast.LENGTH_SHORT).show();if(overall){try{Intent screen=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP);startActivity(screen);}catch(Exception ignored){}}}
@@ -146,7 +148,7 @@ public final class FamilyControlService extends AccessibilityService {
     boolean screenAvailable(){PowerManager pm=getSystemService(PowerManager.class);KeyguardManager kg=getSystemService(KeyguardManager.class);return pm!=null&&pm.isInteractive()&&kg!=null&&!kg.isKeyguardLocked();}
     boolean alwaysAllowed(String pkg){return policy!=null&&Boolean.TRUE.equals(policy.child("alwaysAllow").child(pkg.replace('.','~')).getValue(Boolean.class));}
     boolean extraActive(){if(policy==null)return false;Long at=number(policy.child("extraTime").child("at")),mins=number(policy.child("extraTime").child("minutes"));long now=System.currentTimeMillis();return at!=null&&mins!=null&&mins>0&&mins<=30&&now>=at-10000L&&now<at+mins*60000L;}
-    boolean dailyReached(){if(policy==null||extraActive())return false;Long total=number(policy.child("total"));return total!=null&&total>=0&&totalMs>=total*60000L;}
+    boolean dailyReached(){if(policy==null||usage.isEmpty()||extraActive())return false;Long total=number(policy.child("total"));return total!=null&&total>=0&&totalMs>=total*60000L;}
     void clearLimitDisplay(){getSharedPreferences("family_limit_display",0).edit().clear().apply();}
     void updateLimitState(){
         if(!permitted()||Boolean.FALSE.equals(policy.child("familyEnabled").getValue(Boolean.class))){clearLimitDisplay();limitWasReached=false;return;}
@@ -181,15 +183,16 @@ public final class FamilyControlService extends AccessibilityService {
             String k="lock_"+parent;android.content.SharedPreferences p=getSharedPreferences("family_control",0);if(l>p.getLong(k,0)){p.edit().putLong(k,l).apply();performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);}
         }
     }
+    void diagnostic(String state){getSharedPreferences("control_diagnostic",0).edit().putString("state",state).putLong("heartbeat",System.currentTimeMillis()).putBoolean("online",online).putBoolean("linked",linked).putBoolean("ready",ready).apply();}
     void report(boolean measured){
         if(reportPending||!permitted())return;reportPending=true;Map<String,Object> root=new HashMap<>(),items=new HashMap<>();
         for(String pkg:apps.keySet()){Map<String,Object> app=new HashMap<>();app.put("name",apps.get(pkg));app.put("minutes",Math.min(1440L,usage.getOrDefault(pkg,0L)/60000L));items.put(pkg.replace('.','~'),app);}
         root.put("apps",items);root.put("updatedAt",ServerValue.TIMESTAMP);root.put("state",measured?"Control service active; app usage available":"Usage access missing; app limits inactive");
         Map<String,Object> changes=new HashMap<>();changes.put("controlReports/"+child+"/"+parent,root);
         if(measured){Map<String,Object> m=new HashMap<>();m.put("minutes",Math.min(1440L,totalMs/60000L));m.put("updatedAt",ServerValue.TIMESTAMP);changes.put("status/"+child,m);}
-        FirebaseDatabase.getInstance().getReference().updateChildren(changes).addOnCompleteListener(t->reportPending=false);
+        FirebaseDatabase.getInstance().getReference().updateChildren(changes).addOnCompleteListener(t->{reportPending=false;getSharedPreferences("control_diagnostic",0).edit().putString("report",t.isSuccessful()?"Cloud report accepted":"Cloud report rejected — check published Firebase rules").putLong("reportAt",System.currentTimeMillis()).apply();if(!t.isSuccessful())android.util.Log.w("JAPZControls","Control report failed",t.getException());});
     }
-    @Override public void onAccessibilityEvent(AccessibilityEvent event){if(event==null||event.getPackageName()==null)return;if(event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){String next=event.getPackageName().toString();if(!next.equals(foreground)){foreground=next;sessionApp="";sessionStart=0;}enforce(foreground);}}
-    @Override public void onInterrupt(){ready=false;}
-    @Override public void onDestroy(){alive=false;handler.removeCallbacksAndMessages(null);if(connectionRef!=null&&connectionListener!=null)connectionRef.removeEventListener(connectionListener);detach();getSystemService(NotificationManager.class).cancel(702);super.onDestroy();}
+    @Override public void onAccessibilityEvent(AccessibilityEvent event){if(event==null||event.getPackageName()==null)return;if(event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){String next=event.getPackageName().toString();if(!next.equals(foreground)){foreground=next;sessionApp="";sessionStart=0;}if(!apps.containsKey(next)&&SystemClock.elapsedRealtime()-lastCatalog>3000L){try{catalog();lastCatalog=SystemClock.elapsedRealtime();}catch(Exception e){android.util.Log.w("JAPZControls","Catalog refresh failed",e);}}enforce(foreground);}}
+    @Override public void onInterrupt(){foreground="";sessionApp="";sessionStart=0;diagnostic("Accessibility interrupted • waiting for service");}
+    @Override public void onDestroy(){alive=false;getSharedPreferences("control_diagnostic",0).edit().clear().apply();handler.removeCallbacksAndMessages(null);if(connectionRef!=null&&connectionListener!=null)connectionRef.removeEventListener(connectionListener);detach();getSystemService(NotificationManager.class).cancel(702);super.onDestroy();}
 }

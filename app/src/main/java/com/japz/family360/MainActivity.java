@@ -108,7 +108,7 @@ public class MainActivity extends Activity {
         b.setOnClickListener(v->{if(!busy)r.run();});
     }
     void msg(String s){if(status!=null)status.setText(s);}
-    void error(Exception e){busy=false;msg("Could not complete. Check connection, permissions and configuration.");}
+    void error(Exception e){busy=false;android.util.Log.w("JAPZ","Operation failed",e);String detail=e==null?"":String.valueOf(e.getMessage()).toLowerCase(Locale.ROOT);msg(detail.contains("permission denied")?"Firebase denied this operation. Check published rules and family link.":detail.contains("network")||detail.contains("disconnected")?"Connection unavailable. Check internet.":"Could not complete. Check connection, permissions and configuration.");}
     String val(EditText e){return e.getText().toString().trim();}
     boolean uidOk(String s){return s!=null&&s.matches("[A-Za-z0-9_-]{20,128}");}
     void copy(String title,String value){((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText(title,value));msg("Copied. Share only with your family member.");}
@@ -275,6 +275,26 @@ public class MainActivity extends Activity {
             return;
         }
         if(parentTab!=0){parentTab=0;render();}else super.onBackPressed();
+    }
+    void controlHealthCard(FirebaseUser u){
+        String p=childParent;if(!uidOk(p))return;
+        SharedPreferences cfg=getSharedPreferences("family_control",0),diag=getSharedPreferences("control_diagnostic",0);
+        boolean consent=p.equals(cfg.getString("parent","")),access=hasAccessibility(),usage=hasUsageAccess();
+        NotificationManager nm=getSystemService(NotificationManager.class);
+        NotificationChannel channel=nm.getNotificationChannel("family_control");
+        boolean notifications=nm.areNotificationsEnabled()&&(channel==null||channel.getImportance()!=NotificationManager.IMPORTANCE_NONE);
+        long age=System.currentTimeMillis()-diag.getLong("heartbeat",0);boolean fresh=age>=0&&age<15000L;
+        LinearLayout card=panel();cardText(card,"Control connection",19,gold,true);
+        healthLine(card,"Family controls consent",consent);healthLine(card,"Accessibility service",access);healthLine(card,"Usage access",usage);healthLine(card,"Notifications",notifications);healthLine(card,"Service heartbeat",fresh&&consent&&access);healthLine(card,"Firebase connected",fresh&&diag.getBoolean("online",false));healthLine(card,"Policy loaded",fresh&&diag.getBoolean("ready",false)&&diag.getBoolean("linked",false));
+        String state=fresh?diag.getString("state","Checking service"): "Service not reporting";
+        cardText(card,state,13,white,true);
+        if(fresh&&diag.contains("report"))cardText(card,diag.getString("report",""),12,0xffc8c3b8,false);
+        Button repair=graphicButton("Repair control setup",()->withParentPin(u,()->{setupAuthorized=true;setupDeferred=false;getSharedPreferences("family_setup",0).edit().remove("complete").apply();render();}));card.addView(repair,new LinearLayout.LayoutParams(-1,dp(44)));
+        Button refresh=appsAction("Refresh status",false,()->render());card.addView(refresh,new LinearLayout.LayoutParams(-1,dp(42)));
+        if(!notifications)cardText(card,"Allow the Family Controls notification channel in Android app notification settings.",12,0xffc8c3b8,false);
+    }
+    void healthLine(LinearLayout card,String label,boolean ok){
+        cardText(card,(ok?"✓  ":"○  ")+label,13,ok?0xff83d7a2:0xffe4bd65,false);
     }
     void sharingStatusCard(FirebaseUser u){
         String p=childParent;if(!uidOk(p))return;
@@ -676,6 +696,7 @@ public class MainActivity extends Activity {
         if(!setupDeferred&&!setupComplete()&&((!getSharedPreferences("family_setup",0).contains("ever_"+childParent)&&!getSharedPreferences("family_setup",0).contains("complete"))||setupAuthorized)){setupWizard();return;}
         if(childTab==0){
             childLimitCard(u);
+            controlHealthCard(u);
             LinearLayout hero=panel();cardText(hero,"Family connected",22,gold,true);cardText(hero,"Your family plan, daily limits and sharing status.",13,white,false);
             Button home=graphicButton("⌂   Back to phone Home",()->moveTaskToBack(true));hero.addView(home,new LinearLayout.LayoutParams(-1,dp(46)));
             sharingStatusCard(u);
@@ -686,6 +707,7 @@ public class MainActivity extends Activity {
             sectionCard("App removal requests","Review requests from your parent.","View requests",()->childRemovalRequests(u));
             button("Back to app Home",()->{childTab=0;render();});
         }else{
+            controlHealthCard(u);
             sharingStatusCard(u);
             LinearLayout setupCard=panel();ImageView hero=new ImageView(this);hero.setImageResource(R.drawable.control_hero);setupCard.addView(hero,new LinearLayout.LayoutParams(-1,dp(100)));cardText(setupCard,"PERMISSION SETUP",11,gold,true);cardText(setupCard,setupComplete()?"Setup complete":"Continue setup",21,white,true);cardText(setupCard,"Device access   •   Usage access   •   Complete",12,0xffc8c3b8,false);Button review=graphicButton("Review permissions  ›",()->withParentPin(u,()->{setupAuthorized=true;getSharedPreferences("family_setup",0).edit().remove("complete").apply();setupDeferred=false;render();}));setupCard.addView(review,new LinearLayout.LayoutParams(-1,dp(44)));
             sectionCard("Parent control settings","Parent PIN required for routine permission changes.","Manage settings",()->withParentPin(u,()->new AlertDialog.Builder(this).setTitle("Family controls").setItems(new String[]{"Review permissions","Stop family controls"},(d,i)->{if(i==0){setupAuthorized=true;getSharedPreferences("family_setup",0).edit().remove("complete").apply();setupDeferred=false;render();}else stopChildControls(u);}).show()));
@@ -715,7 +737,7 @@ public class MainActivity extends Activity {
             label("Step 1 of 5 • Family permissions",15,gold);
             label("With your parent, review the setup. Your linked parent can see installed app names and icons, eligible app usage, and apply limits. No messages or screen contents are read. Settings, calls and emergency access remain available. You can stop controls.",15,white);
             button("Agree and continue",()->{p.edit().putString("inventory_parent",childParent).apply();render();});
-        }else if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){
+        }else if(!getSystemService(NotificationManager.class).areNotificationsEnabled()||(getSystemService(NotificationManager.class).getNotificationChannel("family_control")!=null&&getSystemService(NotificationManager.class).getNotificationChannel("family_control").getImportance()==NotificationManager.IMPORTANCE_NONE)){
             label("Step 2 of 5 • Notifications",16,gold);label("Keep the Family Controls notification visible.",15,white);
             button("Enable notifications",()->{if(android.os.Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},72);else startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName()));});
         }else if(!hasUsageAccess()){
@@ -868,7 +890,7 @@ public class MainActivity extends Activity {
     }
     void controlStatus(FirebaseUser u,String id){
         if(!uidOk(id)){msg("Connect a child first.");return;}
-        db.child("controlReports").child(id).child(u.getUid()).get().addOnSuccessListener(data->{if(!active)return;Long ts=data.child("updatedAt").getValue(Long.class);String state=data.child("state").getValue(String.class);new AlertDialog.Builder(this).setTitle("Child controls status").setMessage(ts==null?"No control service report yet. Enable permissions on child phone.":state+"\nLast report: "+new Date(ts)+"\nIf the report is old, the service may be offline or disabled.").setPositiveButton("Close",null).show();}).addOnFailureListener(this::error);
+        db.child("controlReports").child(id).child(u.getUid()).get().addOnSuccessListener(data->{if(!active)return;Long ts=data.child("updatedAt").getValue(Long.class);String state=data.child("state").getValue(String.class);new AlertDialog.Builder(this).setTitle("Child controls status").setMessage(ts==null?"No control service report yet. On Kids 360 Home, open Control connection and Repair control setup.":state+"\nLast report: "+new Date(ts)+"\n"+(System.currentTimeMillis()-ts>120000?"Report stale. Check child service, internet and Firebase rules.":"Recent report received. Individual features may require further permissions.")).setPositiveButton("Close",null).show();}).addOnFailureListener(this::error);
     }
     void internetApps(FirebaseUser u,String id){
         if(!uidOk(id)){msg("Connect a child first.");return;}
