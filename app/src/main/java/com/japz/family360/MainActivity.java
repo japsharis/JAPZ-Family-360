@@ -268,6 +268,64 @@ public class MainActivity extends Activity {
             new AlertDialog.Builder(this).setTitle("Always allow apps").setMultiChoiceItems(names.toArray(new String[0]),checked,(d,i,on)->checked[i]=on).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,i)->{Map<String,Object> chosen=new HashMap<>();for(int j=0;j<keys.size();j++)if(checked[j])chosen.put(keys.get(j),true);ref.setValue(chosen).addOnSuccessListener(x->msg("Always Allow list saved.")).addOnFailureListener(this::error);}).show();
         }).addOnFailureListener(this::error)).addOnFailureListener(this::error);
     }
+    @Override public void onBackPressed(){
+        if(!BuildConfig.IS_PARENT){
+            if(childTab!=0){childTab=0;render();}
+            else moveTaskToBack(true);
+            return;
+        }
+        if(parentTab!=0){parentTab=0;render();}else super.onBackPressed();
+    }
+    void sharingStatusCard(FirebaseUser u){
+        String p=childParent;if(!uidOk(p))return;
+        SharedPreferences prefs=getSharedPreferences("family_control",0);
+        LinearLayout card=panel();cardText(card,"Family sharing",17,gold,true);
+        boolean usage=p.equals(prefs.getString("live_usage_parent",""));
+        long now=System.currentTimeMillis();SharedPreferences ls=getSharedPreferences("live_location_status",0);
+        boolean loc=p.equals(ls.getString("parent",""))&&ls.getLong("until",0)>now&&now-ls.getLong("heartbeat",0)>=0&&now-ls.getLong("heartbeat",0)<15000L;
+        cardText(card,usage?"● Live usage enabled":"○ Live usage off",14,usage?0xff83d7a2:0xffc8c3b8,true);
+        cardText(card,loc?"● Location session active":"○ Location not sharing",14,loc?0xff83d7a2:0xffc8c3b8,true);
+        if(loc)cardText(card,"Session ends "+new java.text.SimpleDateFormat("HH:mm",Locale.getDefault()).format(new Date(ls.getLong("until",0))),12,white,false);
+        Button setup=graphicButton("Sharing setup",()->sharingSetup(u));card.addView(setup,new LinearLayout.LayoutParams(-1,dp(42)));
+        Button safety=appsAction("Safety & privacy",false,()->safetyDialog(u));card.addView(safety,new LinearLayout.LayoutParams(-1,dp(42)));
+        // The card's status is a snapshot; refresh when returning to the app.
+        cardText(card,"Location sharing stays visible in Android notifications. Stop anytime.",11,0xffc8c3b8,false);
+    }
+    void sharingSetup(FirebaseUser u){
+        String p=childParent;if(!uidOk(p)||!active)return;
+        SharedPreferences prefs=getSharedPreferences("family_control",0);
+        LinearLayout layout=appsSurface();appsHeader(layout,"Family sharing setup","Review with your parent");
+        LinearLayout usageCard=nestedCard(layout);CheckBox usage=new CheckBox(this);usage.setText("Enable automatic live usage");usage.setTextColor(white);usage.setChecked(p.equals(prefs.getString("live_usage_parent","")));usageCard.addView(usage);
+        cardText(usageCard,"Shares eligible-app use, app name and session time automatically while family controls are active. No messages or screen contents.",12,0xffc8c3b8,false);
+        LinearLayout locationCard=nestedCard(layout);CheckBox loc=new CheckBox(this);loc.setText("Start live location session");loc.setTextColor(white);loc.setChecked(false);locationCard.addView(loc);
+        cardText(locationCard,"Share for one hour, even when leaving the app. Android location permission and notifications are required. The parent map provider receives map tile requests around the location. No travel history. You can stop at any time.",12,0xffc8c3b8,false);
+        Dialog[] d={null};appsFooter(layout,appsAction("Not now",false,()->d[0].dismiss()),appsAction("Apply",true,()->{
+            if(!active||!p.equals(childParent)){d[0].dismiss();return;}
+            if(usage.isChecked())prefs.edit().putString("live_usage_parent",p).apply();else{prefs.edit().remove("live_usage_parent").apply();db.child("liveUsage").child(u.getUid()).child(p).removeValue();}
+            boolean start=loc.isChecked();d[0].dismiss();
+            if(start){
+                if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){msg("Enable notifications before starting location.");return;}
+                liveShareParent=p;
+                if(checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)!=android.content.pm.PackageManager.PERMISSION_GRANTED)requestPermissions(new String[]{android.Manifest.permission.ACCESS_COARSE_LOCATION,android.Manifest.permission.ACCESS_FINE_LOCATION},74);else beginLiveShare();
+            }else{render();msg("Sharing preferences saved.");}
+        }));d[0]=appsDialog(layout,false);
+    }
+    void safetyDialog(FirebaseUser u){
+        String p=childParent;if(!uidOk(p))return;
+        new AlertDialog.Builder(this).setTitle("Safety & privacy").setMessage("You can stop sharing or family controls without a PIN. Phone, emergency access and Android settings remain available.").setItems(new String[]{"Stop live location","Stop live usage sharing","Stop all family controls","Back to phone Home"},(d,i)->{
+            if(i==0){stopLiveShare();render();msg("Location sharing stopped.");}
+            else if(i==1){getSharedPreferences("family_control",0).edit().remove("live_usage_parent").apply();db.child("liveUsage").child(u.getUid()).child(p).removeValue();render();msg("Live usage sharing stopped.");}
+            else if(i==2)stopChildControls(u);
+            else moveTaskToBack(true);
+        }).setNegativeButton("Close",null).show();
+    }
+    void stopChildControls(FirebaseUser u){
+        String p=childParent;setupDeferred=true;
+        getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").remove("inventory_parent").remove("live_usage_parent").apply();
+        getSharedPreferences("family_setup",0).edit().remove("complete").apply();
+        stopService(firewallIntent());stopLiveShare();if(uidOk(p))db.child("liveUsage").child(u.getUid()).child(p).removeValue();
+        childTab=0;render();msg("Controls stopped. Android settings remain available.");
+    }
     void liveUsageConsentCard(FirebaseUser u){
         String p=childParent;if(!uidOk(p))return;SharedPreferences prefs=getSharedPreferences("family_control",0);boolean on=p.equals(prefs.getString("live_usage_parent",""));
         sectionCard("Live usage sharing",on?"Sharing is enabled. Tap to stop.":"Share today's eligible app use and current app name with your linked parent. No messages or screen contents.","Manage",()->{
@@ -508,7 +566,7 @@ public class MainActivity extends Activity {
         if(BuildConfig.IS_PARENT||!active||!uidOk(liveShareParent)||!liveShareParent.equals(childParent)){msg("Open Kids 360 and start sharing again.");return;}
         try{startForegroundService(liveLocationIntent().putExtra("parent",liveShareParent));msg("Location sharing requested. Check the ongoing notification.");}catch(Exception e){msg("Cannot start location sharing. Check Android permissions.");}
     }
-    void stopLiveShare(){if(!BuildConfig.IS_PARENT){liveShareParent="";stopService(liveLocationIntent());}}
+    void stopLiveShare(){if(!BuildConfig.IS_PARENT){liveShareParent="";getSharedPreferences("live_location_status",0).edit().clear().apply();stopService(liveLocationIntent());}}
     void stopInviteWatch(){if(inviteRef!=null&&inviteListener!=null)inviteRef.removeEventListener(inviteListener);inviteRef=null;inviteListener=null;}
     void parentPairDialog(FirebaseUser u,java.util.function.Consumer<String> connect){
         EditText e=dialogField("6-digit invitation code",true);e.setText(pendingCode);pendingCode="";
@@ -590,11 +648,12 @@ public class MainActivity extends Activity {
     }
     void childNavigation(){
         LinearLayout nav=new LinearLayout(this);nav.setBackgroundColor(0xff202020);root.addView(nav,new LinearLayout.LayoutParams(-1,dp(62)));
-        String[] tabs={"Tasks","Settings"};
-        for(int i=0;i<2;i++){final int n=i;TextView t=new TextView(this);t.setText(tabs[i]);t.setTextSize(16);t.setGravity(Gravity.CENTER);t.setTextColor(i==childTab?gold:white);nav.addView(t,new LinearLayout.LayoutParams(0,-1,1));t.setOnClickListener(v->{childTab=n;render();});}
+        String[] tabs={"⌂  Home","✓  Tasks","⚙  Settings"};
+        int[] tabIds={0,2,1};
+        for(int i=0;i<tabs.length;i++){final int n=tabIds[i];TextView t=new TextView(this);t.setText(tabs[i]);t.setTextSize(14);t.setGravity(Gravity.CENTER);t.setTextColor(n==childTab?gold:white);nav.addView(t,new LinearLayout.LayoutParams(0,-1,1));t.setOnClickListener(v->{childTab=n;render();});}
     }
     void child(FirebaseUser u){
-        shell(childTab==0?"My tasks":"Settings");body.setPadding(dp(18),dp(24),dp(18),dp(24));
+        shell(childTab==0?"Home":childTab==2?"My tasks":"Settings");body.setPadding(dp(18),dp(24),dp(18),dp(24));
         childNavigation();String id=u.getUid();childParent="";
         TextView connected=label("Checking family connection…",14,gold);final int header=body.getChildCount();
         final String[] shown={null};
@@ -617,19 +676,24 @@ public class MainActivity extends Activity {
         if(!setupDeferred&&!setupComplete()&&((!getSharedPreferences("family_setup",0).contains("ever_"+childParent)&&!getSharedPreferences("family_setup",0).contains("complete"))||setupAuthorized)){setupWizard();return;}
         if(childTab==0){
             childLimitCard(u);
-            liveUsageConsentCard(u);
-            locationSharingCard();
-            sectionCard("App removal requests","Review requests from your parent.","View requests",()->childRemovalRequests(u));
+            LinearLayout hero=panel();cardText(hero,"Family connected",22,gold,true);cardText(hero,"Your family plan, daily limits and sharing status.",13,white,false);
+            Button home=graphicButton("⌂   Back to phone Home",()->moveTaskToBack(true));hero.addView(home,new LinearLayout.LayoutParams(-1,dp(46)));
+            sharingStatusCard(u);
+            sectionCard("My tasks","View activities and family rewards.","Open tasks",()->{childTab=2;render();});
+        }else if(childTab==2){
             sectionCard("My tasks","View activities assigned by your parent and send completion for review.","Open tasks",()->childTask(id));
             sectionCard("My family plan","View family schedules and rewards.","Open plan",()->childPlan(id));
+            sectionCard("App removal requests","Review requests from your parent.","View requests",()->childRemovalRequests(u));
+            button("Back to app Home",()->{childTab=0;render();});
         }else{
-            liveUsageConsentCard(u);
-            locationSharingCard();
+            sharingStatusCard(u);
             LinearLayout setupCard=panel();ImageView hero=new ImageView(this);hero.setImageResource(R.drawable.control_hero);setupCard.addView(hero,new LinearLayout.LayoutParams(-1,dp(100)));cardText(setupCard,"PERMISSION SETUP",11,gold,true);cardText(setupCard,setupComplete()?"Setup complete":"Continue setup",21,white,true);cardText(setupCard,"Device access   •   Usage access   •   Complete",12,0xffc8c3b8,false);Button review=graphicButton("Review permissions  ›",()->withParentPin(u,()->{setupAuthorized=true;getSharedPreferences("family_setup",0).edit().remove("complete").apply();setupDeferred=false;render();}));setupCard.addView(review,new LinearLayout.LayoutParams(-1,dp(44)));
-            button("Stop family controls",()->{setupDeferred=true;getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").remove("inventory_parent").remove("live_usage_parent").apply();getSharedPreferences("family_setup",0).edit().remove("complete").apply();stopService(firewallIntent());stopLiveShare();render();msg("Controls stopped. Android settings remain available.");});
+            sectionCard("Parent control settings","Parent PIN required for routine permission changes.","Manage settings",()->withParentPin(u,()->new AlertDialog.Builder(this).setTitle("Family controls").setItems(new String[]{"Review permissions","Stop family controls"},(d,i)->{if(i==0){setupAuthorized=true;getSharedPreferences("family_setup",0).edit().remove("complete").apply();setupDeferred=false;render();}else stopChildControls(u);}).show()));
+            sectionCard("Safety & privacy","Stop sharing or controls at any time. No PIN needed.","Open safety controls",()->safetyDialog(u));
+            button("Back to app Home",()->{childTab=0;render();});
             sectionCard("Unlink device","Parent PIN required when configured.","Unlink",()->withParentPin(u,()->unlinkChild(u)));
             button("Check for updates",()->checkForUpdate(true));
-            label("Parent PIN protects permission review and unlinking. You can always stop controls or use Android Settings.",12,0xffc8c3b8);
+            label("Parent PIN protects routine settings. Safety & privacy and Android settings remain available without a PIN.",12,0xffc8c3b8);
         }
     }
     boolean hasUsageAccess(){try{return getSystemService(AppOpsManager.class).checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,android.os.Process.myUid(),getPackageName())==AppOpsManager.MODE_ALLOWED;}catch(Exception e){return false;}}
@@ -665,7 +729,7 @@ public class MainActivity extends Activity {
             label("Brightness and per-app internet filtering require additional Android approval. You may skip either option.",15,white);
             if(!Settings.System.canWrite(this))button("Allow brightness control",()->startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,android.net.Uri.parse("package:"+getPackageName()))));
             if(!childParent.equals(p.getString("vpn_parent",""))||android.net.VpnService.prepare(this)!=null)button("Enable app internet filter",()->enableFirewall());
-            button("Finish setup",()->{getSharedPreferences("family_setup",0).edit().putString("complete",childParent).putBoolean("ever_"+childParent,true).apply();setupAuthorized=false;setupDeferred=false;childTab=0;render();});
+            button("Finish setup",()->{FirebaseUser u=auth.getCurrentUser();if(u==null||!u.isAnonymous()||!uidOk(childParent))return;getSharedPreferences("family_setup",0).edit().putString("complete",childParent).putBoolean("ever_"+childParent,true).apply();setupAuthorized=false;setupDeferred=false;childTab=0;render();sharingSetup(u);});
         }
         button("Set up later",()->{setupAuthorized=false;setupDeferred=true;render();});
     }

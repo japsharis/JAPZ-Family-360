@@ -20,7 +20,7 @@ public final class LiveLocationService extends Service implements LocationListen
     private String child="",parent="";
     private boolean running=false,linked=false,online=false,armed=false,requested=false,pending=false,wasOnline=false;
     private long until,elapsedEnd,lastSent=0;
-    private final Runnable tick=new Runnable(){public void run(){if(!running)return;if(!visible()||!permission()||SystemClock.elapsedRealtime()>=elapsedEnd){stopSelf();return;}handler.postDelayed(this,3000);}};
+    private final Runnable tick=new Runnable(){public void run(){if(!running)return;if(!visible()||!permission()||SystemClock.elapsedRealtime()>=elapsedEnd){stopSelf();return;}if(armed)getSharedPreferences("live_location_status",0).edit().putLong("heartbeat",System.currentTimeMillis()).apply();handler.postDelayed(this,3000);}};
     boolean permission(){return checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION)==PackageManager.PERMISSION_GRANTED||checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)==PackageManager.PERMISSION_GRANTED;}
     boolean visible(){NotificationManager n=getSystemService(NotificationManager.class);NotificationChannel c=n.getNotificationChannel(CHANNEL);return n.areNotificationsEnabled()&&c!=null&&c.getImportance()!=NotificationManager.IMPORTANCE_NONE;}
     Notification notice(String text){
@@ -52,6 +52,7 @@ public final class LiveLocationService extends Service implements LocationListen
         if(!permission()||!visible()){stopSelf();return;}manager=getSystemService(LocationManager.class);boolean any=false;
         try{for(String provider:new String[]{LocationManager.GPS_PROVIDER,LocationManager.NETWORK_PROVIDER}){if(!manager.isProviderEnabled(provider))continue;try{manager.requestLocationUpdates(provider,15000L,0f,this,Looper.getMainLooper());any=true;}catch(Exception ignored){}}}catch(Exception ignored){}
         if(!any){stopSelf();return;}
+        getSharedPreferences("live_location_status",0).edit().putString("parent",parent).putLong("until",until).putLong("heartbeat",System.currentTimeMillis()).apply();
         getSystemService(NotificationManager.class).notify(NOTIFICATION,notice("Sharing with your linked parent • Stop anytime"));
     }
     @Override public void onLocationChanged(Location l){
@@ -65,7 +66,7 @@ public final class LiveLocationService extends Service implements LocationListen
     @Override public void onProviderDisabled(String provider){}
     @Override public void onStatusChanged(String provider,int status,Bundle extras){}
     @Override public void onDestroy(){
-        running=false;handler.removeCallbacksAndMessages(null);if(manager!=null)try{manager.removeUpdates(this);}catch(Exception ignored){}
+        running=false;getSharedPreferences("live_location_status",0).edit().clear().apply();handler.removeCallbacksAndMessages(null);if(manager!=null)try{manager.removeUpdates(this);}catch(Exception ignored){}
         if(link!=null&&linkListener!=null)link.removeEventListener(linkListener);if(connection!=null&&connectionListener!=null)connection.removeEventListener(connectionListener);
         if(ref!=null){ref.removeValue();}stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();
     }
