@@ -82,7 +82,7 @@ jobs:
           cp app/build/outputs/apk/child/debug/app-child-debug.apk dist/JAPZ-Kids360-Child.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: JAPZ-Family360-V6-preview
+          name: JAPZ-Family360-V7-preview
           path: dist/*.apk
       - name: Prepare legacy V3/V4 update announcement
         shell: bash
@@ -98,7 +98,7 @@ jobs:
               f.write("## Firebase update announcement\nAfter confirming the build and testing, set the appUpdates node to:\n```json\n" + json.dumps(metadata, indent=2) + "\n```\n")
           PY
       - name: Publish public APK release
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && vars.JAPZ_RELEASE_APPROVED == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

@@ -21,7 +21,10 @@ import java.util.*;
 public class MainActivity extends Activity {
     private final int gold=0xffe4bd65, white=0xfffaf7ef, dark=0xff111111;
     private LinearLayout body, root;
-    private int parentTab=0;
+    private int parentTab=0, childTab=0;
+    private String parentToken="", pendingParentToken="";
+    private DatabaseReference parentInviteRef;
+    private ValueEventListener parentInviteListener;
     private FirebaseAuth auth;
     private DatabaseReference db;
     private TextView status;
@@ -47,7 +50,7 @@ public class MainActivity extends Activity {
         watchedRefs.add(ref);watchedListeners.add(l);ref.addValueEventListener(l);
     }
     @Override protected void onStart(){super.onStart();active=true;render();checkForUpdate(false);}
-    @Override protected void onStop(){active=false;stopInviteWatch();if(updater!=null)updater.stop();autoShare=false;handler.removeCallbacks(tick);clearWatch();super.onStop();}
+    @Override protected void onStop(){active=false;stopParentLinkWatch();stopInviteWatch();if(updater!=null)updater.stop();autoShare=false;handler.removeCallbacks(tick);clearWatch();super.onStop();}
     @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);if(updater!=null)updater.stop();clearWatch();super.onDestroy();}
 
     @Override public void onCreate(Bundle b) {
@@ -60,9 +63,10 @@ public class MainActivity extends Activity {
         updater=new UpdateController(this);
     }
     void readInvite(Intent intent){
-        if(!BuildConfig.IS_PARENT||intent==null||intent.getData()==null)return;
+        if(intent==null||intent.getData()==null)return;
         android.net.Uri uri=intent.getData();
-        if("japzfamily".equals(uri.getScheme())&&"pair".equals(uri.getHost())){
+        if(!BuildConfig.IS_PARENT&&"japzfamily".equals(uri.getScheme())&&"join".equals(uri.getHost())){String t=uri.getQueryParameter("token");if(t!=null&&t.matches("[a-f0-9]{32}"))pendingParentToken=t;}
+        if(BuildConfig.IS_PARENT&&"japzfamily".equals(uri.getScheme())&&"pair".equals(uri.getHost())){
             String code=uri.getQueryParameter("code");if(code!=null&&code.matches("[0-9]{6}"))pendingCode=code;
         }
     }
@@ -103,12 +107,12 @@ public class MainActivity extends Activity {
     boolean uidOk(String s){return s.matches("[A-Za-z0-9_-]{20,128}");}
     void copy(String title,String value){((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText(title,value));msg("Copied. Share only with your family member.");}
     void render(){
-        clearWatch(); stopInviteWatch(); autoShare=false; handler.removeCallbacks(tick); busy=false; FirebaseUser u=auth.getCurrentUser();
+        clearWatch(); stopParentLinkWatch(); stopInviteWatch(); autoShare=false; handler.removeCallbacks(tick); busy=false; FirebaseUser u=auth.getCurrentUser();
         if(BuildConfig.IS_PARENT){if(u==null||u.isAnonymous())login();else if(!u.isEmailVerified())verify(u);else parent(u);}
         else {if(u==null)childStart();else if(u.isAnonymous())child(u);else {auth.signOut();childStart();}}
     }
     void login(){
-        shell("Parent sign in • V6 preview");
+        shell("Parent sign in • V7 preview");
         EditText email=field("Email address",false);email.setInputType(33);
         EditText password=field("Password",true);
         button("Sign in",()->{if(val(email).isEmpty()||password.length()==0){msg("Enter email and password.");return;}busy=true;auth.signInWithEmailAndPassword(val(email),password.getText().toString()).addOnSuccessListener(x->render()).addOnFailureListener(this::error);});
@@ -248,15 +252,16 @@ public class MainActivity extends Activity {
                 watch(db.child("goals").child(id),data->{if(id.equals(selected[0])){target[0]=data.getValue(Long.class);paint.run();}},()->{if(id.equals(selected[0])){target[0]=null;paint.run();}});
             },()->{selected[0]="";familyName.setText("Choose child  ▾");mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Link unavailable or removed");});
         };
-        Runnable pairing=()->parentPairDialog(u,connect);
+        Runnable pairing=()->pairOptions(u,connect);
         familyName.setOnClickListener(v->familyDialog(u,connect,pairing));
         if(parentTab==0){
             LinearLayout p=panel();cardText(p,"Today's screen time",15,0xffbbbbbb,false);ring[0]=new Ring();p.addView(ring[0],new LinearLayout.LayoutParams(-1,dp(190)));
             stamp[0]=cardText(p,"Connect a child to view reports",13,0xffbbbbbb,false);stamp[0].setGravity(Gravity.CENTER);
             summary[0]=cardText(p,"Daily goal not set",14,gold,false);summary[0].setGravity(Gravity.CENTER);
-            sectionCard("Entertainment limit","Set a daily time goal and choose entertainment apps. Advisory only.","Edit goal and apps",()->new AlertDialog.Builder(this).setTitle("Entertainment settings").setItems(new String[]{"Daily total goal","Entertainment app list"},(d,i)->{if(i==0)goalDialog(selected[0],target[0]);else appCategories(u,selected[0],0);}).show());
-            sectionCard("Always available","Choose apps agreed to remain available. Android access is not changed.","Manage apps",()->appCategories(u,selected[0],1));
-            sectionCard("Always blocked","Agree which apps to avoid. No device-wide blocking yet.","Manage apps",()->appCategories(u,selected[0],2));
+            sectionCard("App restrictions","Block selected nonessential apps on a device with Family Controls enabled.","Manage apps",()->controlApps(u,selected[0]));
+            sectionCard("Overall time limit","Set a daily limit in minutes for controllable apps.","Set time limit",()->controlNumber(u,selected[0],"total", "Overall daily limit",1440,-1, "Minutes; -1 = unlimited"));
+            sectionCard("Device controls","Adjust brightness, media volume or lock the screen once.","Open controls",()->deviceControls(u,selected[0]));
+            sectionCard("Control status","Check whether the child enabled the required permissions.","View status",()->controlStatus(u,selected[0]));
             String[] names={"Bedtime","School mode"};Runnable[] actions={()->planDialog(u,selected[0],"bedtime","Bedtime","Bedtime schedule (reminder only)"),()->planDialog(u,selected[0],"school","School mode","School schedule (reminder only)")};tiles(names,actions);
             button("＋ Connect child",pairing);
         }else if(parentTab==1){
@@ -274,13 +279,14 @@ public class MainActivity extends Activity {
             sectionCard("Home / safe-zone label","Save an agreed home or school name. Geofence alerts are not implemented.","Edit place name",()->planDialog(u,selected[0],"safezone","Home / school","Place name only, no automatic arrival alerts"));
         }else{
             button("Family management",()->familyDialog(u,connect,pairing));button("＋ Add child",pairing);
-            button("Connect using existing child ID",()->{EditText e=dialogField("Existing child ID",false);new AlertDialog.Builder(this).setTitle("Existing connection").setView(e).setPositiveButton("Connect",(q,k)->connect.accept(val(e))).setNegativeButton("Cancel",null).show();});
+            button("Share parent pairing link",()->createParentLink(u,connect));
             button("My account",()->new AlertDialog.Builder(this).setTitle("My account").setMessage("Verified email: "+u.getEmail()+"\nVersion: "+BuildConfig.VERSION_NAME).setPositiveButton("Close",null).show());
             button("Share app",()->{Intent i=new Intent(Intent.ACTION_SEND);i.setType("text/plain");i.putExtra(Intent.EXTRA_TEXT,"JAPZ Family 360: https://github.com/japsharis/JAPZ-Family-360/releases");startActivity(Intent.createChooser(i,"Share JAPZ Family 360"));});
             button("Check for updates",()->checkForUpdate(true));button("Sign out",()->{auth.signOut();render();});
         }
         String saved=getPreferences(0).getString("child_"+u.getUid(),"");if(uidOk(saved))connect.accept(saved);
-        if(!pendingCode.isEmpty())pairing.run();else if(!waitingCode.isEmpty())watchParentInvite(u,waitingCode,connect);
+        if(!pendingCode.isEmpty())parentPairDialog(u,connect);else if(!waitingCode.isEmpty())watchParentInvite(u,waitingCode,connect);
+        if(!parentToken.isEmpty())watchParentLink(u,connect);
     }
     String dayKey(){return new java.text.SimpleDateFormat("yyyyMMdd",Locale.US).format(new Date());}
     void showHistory(FirebaseUser u,String id){
@@ -349,7 +355,7 @@ public class MainActivity extends Activity {
         }).show();
     }
     void clearExtras(Map<String,Object> changes,String id,String parent){
-        if(uidOk(parent))for(String key:new String[]{"sharedApps","dailyHistory","taskFlow"})changes.put(key+"/"+id+"/"+parent,null);
+        if(uidOk(parent))for(String key:new String[]{"sharedApps","dailyHistory","taskFlow","controls","controlReports"})changes.put(key+"/"+id+"/"+parent,null);
     }
     EditText dialogField(String hint,boolean number){
         EditText e=new EditText(this);e.setHint(hint);e.setTextColor(white);e.setHintTextColor(0xffaaaaaa);e.setPadding(dp(20),dp(12),dp(20),dp(12));e.setSingleLine(true);
@@ -380,10 +386,10 @@ public class MainActivity extends Activity {
     void stopInviteWatch(){if(inviteRef!=null&&inviteListener!=null)inviteRef.removeEventListener(inviteListener);inviteRef=null;inviteListener=null;}
     void parentPairDialog(FirebaseUser u,java.util.function.Consumer<String> connect){
         EditText e=dialogField("6-digit invitation code",true);e.setText(pendingCode);pendingCode="";
-        new AlertDialog.Builder(this).setTitle("Connect child").setMessage("Open Kids 360 on the child's device and generate a code. Enter it here or open the invitation link. The child must confirm your verified email.").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Request connection",(d,i)->{
+        new AlertDialog.Builder(this).setTitle("Connect child").setMessage("Open Kids 360 on the child's device and generate a code. Enter it here or open the invitation link. The child must confirm your verified email.").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Connect",(d,i)->{
             String code=val(e);if(!code.matches("[0-9]{6}")){msg("Enter a 6-digit code.");return;}
             Map<String,Object> request=new HashMap<>();request.put("parent",u.getUid());request.put("email",u.getEmail());
-            db.child("pairCodes").child(code).child("request").setValue(request).addOnSuccessListener(x->{waitingCode=code;msg("Request sent. Ask the child to confirm.");watchParentInvite(u,code,connect);}).addOnFailureListener(x->{msg("Code expired, unavailable, or already requested. Generate a new code.");});
+            db.child("pairCodes").child(code).child("request").setValue(request).addOnSuccessListener(x->{waitingCode=code;msg("Code accepted. Confirm the family connection on the child phone.");watchParentInvite(u,code,connect);}).addOnFailureListener(x->{msg("Code expired, unavailable, or already requested. Generate a new code.");});
         }).show();
     }
     void watchParentInvite(FirebaseUser u,String code,java.util.function.Consumer<String> connect){
@@ -412,8 +418,9 @@ public class MainActivity extends Activity {
             if(!s.exists()){display.setText("Invitation cancelled");return;}
             if(uidOk(parent==null?"":parent)&&!Boolean.TRUE.equals(s.child("accepted").getValue(Boolean.class))&&System.currentTimeMillis()<childCodeExpiry){
                 stopInviteWatch();
-                new AlertDialog.Builder(MainActivity.this).setTitle("Confirm your parent").setMessage("Verified parent account: "+email+"\nOnly approve if this is your parent. Linking shares reports you choose to send and allows family reminders.").setNegativeButton("Reject",(d,i)->{db.child("pairCodes").child(code).removeValue();childCode="";display.setText("Invitation rejected");}).setPositiveButton("Approve",(d,i)->{
+                new AlertDialog.Builder(MainActivity.this).setTitle("Confirm your parent").setMessage("Verified parent account: "+email+"\nOnly approve if this is your parent. Linking connects the family. Device controls require separate permission setup.").setNegativeButton("Reject",(d,i)->{db.child("pairCodes").child(code).removeValue();childCode="";display.setText("Invitation rejected");}).setPositiveButton("Approve",(d,i)->{
                     if(System.currentTimeMillis()>=childCodeExpiry){msg("Invitation expired.");return;}
+                    if(uidOk(childParent)){msg("Unlink the existing parent in Settings first.");return;}
                     autoShare=false;handler.removeCallbacks(tick);
                     Map<String,Object> changes=new HashMap<>();changes.put("links/"+u.getUid(),parent);changes.put("status/"+u.getUid(),null);changes.put("goals/"+u.getUid(),null);changes.put("pairCodes/"+code+"/accepted",true);
                     if(uidOk(childParent)){changes.put("familyPlans/"+u.getUid()+"/"+childParent,null);changes.put("familyLocations/"+u.getUid()+"/"+childParent,null);clearExtras(changes,u.getUid(),childParent);}
@@ -451,51 +458,121 @@ public class MainActivity extends Activity {
         db.child("familyLocations").child(id).child(parent).setValue(data).addOnCompleteListener(t->{locationBusy=false;if(active)msg(t.isSuccessful()?"Location shared.":"Could not share location.");});
     }
     void childStart(){
-        shell("Your device, your family.");
-        label("This visible app can share your total daily screen-time minutes with a parent you choose. You can share manually or enable updates while this screen is open. App names remain on your device. You can separately share a recent location only after confirmation, or erase it. You can stop sharing or unlink at any time.",16,white);
-        button("Continue and create device account",()->{busy=true;auth.signInAnonymously().addOnSuccessListener(x->render()).addOnFailureListener(this::error);});
+        shell("Welcome to Kids 360");
+        label("Set up with your parent. The app can limit selected nonessential apps, report screen time and apply device controls only after permissions are enabled. Calls, emergency access, Android Settings and the ability to stop controls remain available.",15,white);
+        button("Continue",()->{busy=true;auth.signInAnonymously().addOnSuccessListener(x->render()).addOnFailureListener(this::error);});
+    }
+    void childNavigation(){
+        LinearLayout nav=new LinearLayout(this);nav.setBackgroundColor(0xff202020);root.addView(nav,new LinearLayout.LayoutParams(-1,dp(62)));
+        String[] tabs={"Tasks","Settings"};
+        for(int i=0;i<2;i++){final int n=i;TextView t=new TextView(this);t.setText(tabs[i]);t.setTextSize(16);t.setGravity(Gravity.CENTER);t.setTextColor(i==childTab?gold:white);nav.addView(t,new LinearLayout.LayoutParams(0,-1,1));t.setOnClickListener(v->{childTab=n;render();});}
     }
     void child(FirebaseUser u){
-        shell("Child dashboard  •  My wellbeing");
-        String id=u.getUid();childParent="";
-        LinearLayout p=panel();cardText(p,"TODAY'S SCREEN TIME",12,gold,true);
-        TextView local=cardText(p,"—",40,white,true);
-        ProgressBar bar=progress(p);
-        TextView goalView=cardText(p,"No daily goal",15,white,false);
-        final Long[] target={null};final Integer[] measured={null};
-        Runnable paint=()->{local.setText(measured[0]==null?"—":duration(measured[0]));if(target[0]==null){goalView.setText("No daily goal");bar.setProgress(0);}else if(measured[0]==null){goalView.setText("Daily goal: "+duration(target[0]));bar.setProgress(0);}else{long remaining=target[0]-measured[0];goalView.setText("Goal: "+duration(target[0])+" • "+(remaining>0?duration(remaining)+" remaining":"Time goal reached"));bar.setProgress(target[0]==0?100:(int)Math.min(100,measured[0]*100L/target[0]));}};
-        watch(db.child("goals").child(id),s->{target[0]=s.getValue(Long.class);paint.run();},()->{target[0]=null;paint.run();});
-        BatteryManager bm=(BatteryManager)getSystemService(BATTERY_SERVICE);int battery=bm==null?-1:bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
-        if(battery>=0&&battery<=100)cardText(p,"Device battery: "+battery+"% (local only)",13,0xffbbbbbb,false);
-        button("Enable Android Usage Access",()->startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
-        button("Measure today's screen time",()->{measured[0]=minutes();paint.run();});
-        button("View my app usage (local)",()->showApps());
-        label("FAMILY CONNECTION",13,gold);
-        TextView invite=label("Create a 6-digit pairing invitation",16,gold);
-        button("Generate pairing code",()->createChildInvite(u,invite));
-        button("Share invitation link",()->{if(childCode.isEmpty()||!u.getUid().equals(childCodeOwner)||System.currentTimeMillis()>=childCodeExpiry){msg("Generate a new code first.");return;}shareInvite(childCode);});
-        button("Cancel invitation",()->{if(!childCode.isEmpty()&&u.getUid().equals(childCodeOwner)){db.child("pairCodes").child(childCode).removeValue();childCode="";stopInviteWatch();invite.setText("Invitation cancelled");}});
-        if(!childCode.isEmpty()&&u.getUid().equals(childCodeOwner)&&System.currentTimeMillis()<childCodeExpiry)showChildInvite(u,invite);
-        button("Show child pairing ID",()->new AlertDialog.Builder(this).setTitle("Child pairing ID").setMessage(id+"\nShare privately with your parent.").setPositiveButton("Copy",(d,w)->copy("Child ID",id)).setNegativeButton("Close",null).show());
-        TextView linked=label("Checking link…",15,white);
-        EditText parent=field("Parent ID",false);
-        Switch automatic=new Switch(this);automatic.setText("Auto share while this app is open");automatic.setTextColor(white);automatic.setPadding(0,dp(12),0,dp(12));body.addView(automatic);automatic.setEnabled(false);
-        automatic.setOnCheckedChangeListener((v,on)->{
-            handler.removeCallbacks(tick);autoShare=false;
-            if(!on){msg("Automatic sharing stopped.");return;}
-            new AlertDialog.Builder(this).setTitle("Enable visible automatic sharing?").setMessage("While this app is open, share only total screen-time minutes with your linked parent every minute. No app names or location are sent. Leaving this app stops sharing.").setNegativeButton("Cancel",(d,w)->automatic.setChecked(false)).setOnCancelListener(d->automatic.setChecked(false)).setPositiveButton("Enable",(d,w)->{if(active&&automatic.isChecked()){autoShare=true;handler.post(tick);msg("Automatic sharing is on while this app is open.");}}).show();
-        });
-        watch(db.child("links").child(id),s->{childParent=s.exists()?s.getValue(String.class):"";if(childParent==null)childParent="";linked.setText(s.exists()?"Parent linked":"Not linked");automatic.setEnabled(s.exists());if(!s.exists())automatic.setChecked(false);},()->{childParent="";linked.setText("Connection unavailable");automatic.setChecked(false);automatic.setEnabled(false);});
-        button("Link parent",()->{String pId=val(parent);if(!uidOk(pId)||pId.equals(id)){msg("Enter a valid parent ID.");return;}new AlertDialog.Builder(this).setTitle("Link this parent?").setMessage("Confirm the ID belongs to your parent. Relinking removes the previous report and goal.").setNegativeButton("Cancel",null).setPositiveButton("Link",(d,w)->{automatic.setChecked(false);Map<String,Object> updates=new HashMap<>();updates.put("links/"+id,pId);updates.put("status/"+id,null);updates.put("goals/"+id,null);if(uidOk(childParent)){updates.put("familyPlans/"+id+"/"+childParent,null);updates.put("familyLocations/"+id+"/"+childParent,null);clearExtras(updates,id,childParent);}db.updateChildren(updates).addOnSuccessListener(x->render()).addOnFailureListener(this::error);}).show();});
-        button("Share today's minutes once",()->{Integer m=minutes();if(m==null)return;measured[0]=m;paint.run();new AlertDialog.Builder(this).setTitle("Share "+m+" minutes?").setMessage("Only total minutes and report time go to your linked parent.").setNegativeButton("Cancel",null).setPositiveButton("Share",(d,w)->shareNow(id,true)).show();});
-        button("Unlink and erase shared report",()->new AlertDialog.Builder(this).setTitle("Unlink parent?").setMessage("Stop sharing and remove the existing report and goal.").setNegativeButton("Cancel",null).setPositiveButton("Unlink",(d,w)->{automatic.setChecked(false);Map<String,Object> updates=new HashMap<>();updates.put("links/"+id,null);updates.put("status/"+id,null);updates.put("goals/"+id,null);db.updateChildren(updates).addOnSuccessListener(x->render()).addOnFailureListener(this::error);}).show());
-        button("My family plan",()->childPlan(id));
-        button("My assigned task",()->childTask(id));
-        button("Share app usage & daily history",()->shareDetailedUsage(id));
-        button("Erase shared app usage & history",()->{if(uidOk(childParent)){Map<String,Object> changes=new HashMap<>();changes.put("sharedApps/"+id+"/"+childParent,null);changes.put("dailyHistory/"+id+"/"+childParent,null);db.updateChildren(changes).addOnSuccessListener(x->msg("Shared details erased.")).addOnFailureListener(this::error);}});
-        button("Share current location",()->requestLocation());
-        button("Erase shared location",()->{if(uidOk(childParent))db.child("familyLocations").child(id).child(childParent).removeValue().addOnSuccessListener(x->msg("Shared location erased.")).addOnFailureListener(this::error);});
-        label("Daily goals do not block apps. Automatic sharing is off whenever you reopen this screen.",13,0xffbbbbbb);
+        shell(childTab==0?"My tasks":"Settings");
+        childNavigation();String id=u.getUid();childParent="";
+        TextView connected=label("Checking family connection…",14,gold);
+        watch(db.child("links").child(id),data->{String p=data.getValue(String.class);childParent=p==null?"":p;connected.setText(uidOk(childParent)?"Family connected":"Not paired");if(!pendingParentToken.isEmpty()&&!uidOk(childParent)){String token=pendingParentToken;pendingParentToken="";acceptParentLink(u,token);}},()->{childParent="";connected.setText("Connection unavailable");});
+        if(childTab==0){
+            sectionCard("My tasks","View activities assigned by your parent and send completion for review.","Open tasks",()->childTask(id));
+            sectionCard("My family plan","View family schedules and rewards.","Open plan",()->childPlan(id));
+            label("To connect a parent or manage permissions, open Settings.",14,0xffaaaaaa);
+        }else{
+            TextView invite=label("Pair with a parent",16,gold);
+            button("Generate 6-digit code",()->{if(uidOk(childParent)){msg("Already paired. Unlink first.");return;}createChildInvite(u,invite);});
+            if(!childCode.isEmpty()&&u.getUid().equals(childCodeOwner)&&System.currentTimeMillis()<childCodeExpiry)showChildInvite(u,invite);
+            button("Paste invitation link",()->{EditText e=dialogField("Paste link from your parent",false);new AlertDialog.Builder(this).setTitle("Join family").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Continue",(d,i)->{String v=val(e);String token=v.matches("[a-f0-9]{32}")?v:android.net.Uri.parse(v).getQueryParameter("token");if(token==null||!token.matches("[a-f0-9]{32}")){msg("Invalid invitation link.");return;}acceptParentLink(u,token);}).show();});
+            button("Set parent PIN",()->withLocalPin(()->setupPin(null)));
+            button("Enable family controls",()->{
+                if(!uidOk(childParent)){msg("Pair first.");return;}
+                if(!PinStore.exists(this)){setupPin(()->enableControls());return;}withLocalPin(()->enableControls());
+            });
+            button("Usage access permission",()->startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)));
+            button("Brightness permission",()->startActivity(new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,android.net.Uri.parse("package:"+getPackageName()))));
+            button("Notification permission",()->{if(android.os.Build.VERSION.SDK_INT>=33)requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},72);else startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,getPackageName()));});
+            button("Stop family controls",()->{getSharedPreferences("family_control",0).edit().remove("parent").apply();msg("Controls stopped. You can disable Family Controls in Android Accessibility settings.");});
+            button("Unlink and erase family data",()->withLocalPin(()->unlinkChild(u)));
+            button("Check for updates",()->checkForUpdate(true));
+            label("The PIN protects unlinking in this app, not Android's uninstall button. Android settings and emergency access remain available.",13,0xffaaaaaa);
+        }
+    }
+    void enableControls(){
+        if(!uidOk(childParent)){msg("Pair first.");return;}
+        new AlertDialog.Builder(this).setTitle("Enable Family Controls?").setMessage("With your parent present, enable the visible Family Controls accessibility service. It uses foreground app package names and usage totals to apply agreed time limits and send reports. It does not read messages, passwords or screen contents. Device locking is one-time, and system settings and emergency calls stay accessible. You can stop the service in Android Settings.").setNegativeButton("Cancel",null).setPositiveButton("Enable",(d,i)->{
+            getSharedPreferences("family_control",0).edit().putString("parent",childParent).apply();
+            startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+        }).show();
+    }
+    void setupPin(Runnable next){
+        EditText e=dialogField("New 6-digit parent PIN",true);e.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        new AlertDialog.Builder(this).setTitle("Parent setup PIN").setMessage("Parent: choose a six-digit PIN privately. It protects the unlink action inside the child app.").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,i)->{String p=val(e);if(!p.matches("[0-9]{6}")){msg("Enter exactly six digits.");return;}try{PinStore.set(this,p);msg("PIN saved.");if(next!=null)next.run();}catch(Exception ex){msg("Could not save PIN.");}}).show();
+    }
+    void withLocalPin(Runnable next){
+        if(!PinStore.exists(this)){setupPin(next);return;}
+        EditText e=dialogField("Parent PIN",true);e.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        new AlertDialog.Builder(this).setTitle("Parent verification").setView(e).setNegativeButton("Cancel",null).setPositiveButton("Confirm",(d,i)->{if(PinStore.check(this,val(e)))next.run();else msg("Incorrect PIN or temporary retry limit. Try again later.");}).show();
+    }
+    void unlinkChild(FirebaseUser u){
+        if(!uidOk(childParent)){msg("No linked parent.");return;}
+        String p=childParent,id=u.getUid();
+        new AlertDialog.Builder(this).setTitle("Disconnect family?").setMessage("Stop controls and erase shared family data.").setNegativeButton("Cancel",null).setPositiveButton("Disconnect",(d,i)->{
+            getSharedPreferences("family_control",0).edit().remove("parent").apply();Map<String,Object> m=new HashMap<>();m.put("links/"+id,null);m.put("status/"+id,null);m.put("goals/"+id,null);m.put("familyPlans/"+id+"/"+p,null);m.put("familyLocations/"+id+"/"+p,null);clearExtras(m,id,p);
+            db.updateChildren(m).addOnSuccessListener(x->{childParent="";render();msg("Family disconnected.");}).addOnFailureListener(this::error);
+        }).show();
+    }
+    void pairOptions(FirebaseUser u,java.util.function.Consumer<String> connect){
+        new AlertDialog.Builder(this).setTitle("Connect child").setItems(new String[]{"Share invitation link to child","Enter code from child app"},(d,i)->{if(i==0)createParentLink(u,connect);else parentPairDialog(u,connect);}).show();
+    }
+    void stopParentLinkWatch(){if(parentInviteRef!=null&&parentInviteListener!=null)parentInviteRef.removeEventListener(parentInviteListener);parentInviteRef=null;parentInviteListener=null;}
+    void createParentLink(FirebaseUser u,java.util.function.Consumer<String> connect){
+        byte[] bytes=new byte[16];new java.security.SecureRandom().nextBytes(bytes);StringBuilder sb=new StringBuilder();for(byte b:bytes)sb.append(String.format(Locale.US,"%02x",b&255));String token=sb.toString();
+        Map<String,Object> v=new HashMap<>();v.put("parent",u.getUid());v.put("email",u.getEmail());v.put("expiresAt",System.currentTimeMillis()+600000L);
+        db.child("parentInvites").child(token).setValue(v).addOnSuccessListener(x->{parentToken=token;watchParentLink(u,connect);String url="japzfamily://join?token="+token;Intent share=new Intent(Intent.ACTION_SEND);share.setType("text/plain");share.putExtra(Intent.EXTRA_TEXT,"JAPZ Kids 360 family invitation. Open this link in the child app, or copy it into Settings > Paste invitation link. Valid for 10 minutes: "+url);startActivity(Intent.createChooser(share,"Share parent invitation"));}).addOnFailureListener(this::error);
+    }
+    void watchParentLink(FirebaseUser u,java.util.function.Consumer<String> connect){
+        stopParentLinkWatch();parentInviteRef=db.child("parentInvites").child(parentToken);
+        parentInviteListener=new ValueEventListener(){public void onDataChange(DataSnapshot data){if(!active||parentInviteListener!=this)return;String child=data.child("child").getValue(String.class);if(child!=null&&uidOk(child)){parentToken="";stopParentLinkWatch();connect.accept(child);}}public void onCancelled(DatabaseError e){if(parentInviteListener==this)stopParentLinkWatch();}};
+        parentInviteRef.addValueEventListener(parentInviteListener);
+    }
+    void acceptParentLink(FirebaseUser u,String token){
+        if(uidOk(childParent)){msg("Already paired. Unlink in Settings first.");return;}
+        DatabaseReference ref=db.child("parentInvites").child(token);
+        ref.get().addOnSuccessListener(data->{if(!active)return;String parent=data.child("parent").getValue(String.class),email=data.child("email").getValue(String.class);Long expires=data.child("expiresAt").getValue(Long.class);
+            if(parent==null||!uidOk(parent)||email==null||expires==null||expires<System.currentTimeMillis()||data.child("child").exists()){msg("Invitation expired or unavailable.");return;}
+            new AlertDialog.Builder(this).setTitle("Join family").setMessage("Parent: "+email+"\nConfirm this is your parent. Family controls require separate permission setup.").setNegativeButton("Cancel",null).setPositiveButton("Pair",(d,i)->{
+                Map<String,Object> changes=new HashMap<>();changes.put("links/"+u.getUid(),parent);changes.put("status/"+u.getUid(),null);changes.put("goals/"+u.getUid(),null);changes.put("parentInvites/"+token+"/child",u.getUid());
+                db.updateChildren(changes).addOnSuccessListener(x->{childTab=1;render();msg("Paired successfully. Set up family controls.");}).addOnFailureListener(this::error);
+            }).show();
+        }).addOnFailureListener(this::error);
+    }
+    DatabaseReference controls(FirebaseUser u,String id){return db.child("controls").child(id).child(u.getUid());}
+    void controlNumber(FirebaseUser u,String id,String key,String title,int max,int min,String hint){
+        if(!uidOk(id)){msg("Connect a child first.");return;}
+        DatabaseReference ref=controls(u,id).child(key);ref.get().addOnSuccessListener(data->{if(!active)return;EditText e=dialogField(hint,false);e.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_SIGNED);Long old=data.getValue(Long.class);if(old!=null)e.setText(old.toString());
+            new AlertDialog.Builder(this).setTitle(title).setMessage(hint).setView(e).setNegativeButton("Cancel",null).setPositiveButton("Save",(d,i)->{try{int n=Integer.parseInt(val(e));if(n<min||n>max)throw new Exception();ref.setValue(n).addOnSuccessListener(x->msg("Saved. Child service must be enabled to apply.")).addOnFailureListener(this::error);}catch(Exception ex){msg("Invalid value.");}}).show();
+        }).addOnFailureListener(this::error);
+    }
+    void deviceControls(FirebaseUser u,String id){
+        if(!uidOk(id)){msg("Connect a child first.");return;}
+        new AlertDialog.Builder(this).setTitle("Device controls").setItems(new String[]{"Brightness (10–100%)","Media volume (0–100%)","Lock screen once","Per-app internet blocking (not available)"},(d,i)->{
+            if(i==0)controlNumber(u,id,"brightness","Brightness",100,10,"Brightness percent");
+            else if(i==1)controlNumber(u,id,"volume","Media volume",100,0,"Media volume percent");
+            else if(i==2)new AlertDialog.Builder(this).setTitle("Lock screen once?").setMessage("The child can unlock with their normal Android credential. Emergency access remains available.").setNegativeButton("Cancel",null).setPositiveButton("Lock",(q,k)->controls(u,id).child("lockAt").setValue(ServerValue.TIMESTAMP).addOnSuccessListener(x->msg("Lock command sent.")).addOnFailureListener(this::error)).show();
+            else msg("Per-app internet blocking needs a separate VPN permission and service.");
+        }).show();
+    }
+    void controlStatus(FirebaseUser u,String id){
+        if(!uidOk(id)){msg("Connect a child first.");return;}
+        db.child("controlReports").child(id).child(u.getUid()).get().addOnSuccessListener(data->{if(!active)return;Long ts=data.child("updatedAt").getValue(Long.class);String state=data.child("state").getValue(String.class);new AlertDialog.Builder(this).setTitle("Child controls status").setMessage(ts==null?"No control service report yet. Enable permissions on child phone.":state+"\nLast report: "+new Date(ts)+"\nIf the report is old, the service may be offline or disabled.").setPositiveButton("Close",null).show();}).addOnFailureListener(this::error);
+    }
+    void controlApps(FirebaseUser u,String id){
+        if(!uidOk(id)){msg("Connect a child first.");return;}
+        db.child("controlReports").child(id).child(u.getUid()).child("apps").get().addOnSuccessListener(data->{if(!active)return;ArrayList<String> packages=new ArrayList<>(),labels=new ArrayList<>();
+            for(DataSnapshot item:data.getChildren()){String pkg=item.getKey(),name=item.child("name").getValue(String.class);Long minutes=item.child("minutes").getValue(Long.class);if(pkg!=null&&name!=null){packages.add(pkg.replace('~','.'));labels.add(name+" • "+(minutes==null?0:minutes)+" min");}}
+            if(packages.isEmpty()){msg("Enable child controls and usage access first.");return;}
+            new AlertDialog.Builder(this).setTitle("Select app").setItems(labels.toArray(new String[0]),(d,i)->{String key=packages.get(i).replace('.','~');DatabaseReference ref=controls(u,id).child("apps").child(key);ref.get().addOnSuccessListener(x->{if(!active)return;EditText e=dialogField("Daily minutes; -1 unlimited",false);e.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_SIGNED);Long old=x.child("limit").getValue(Long.class);e.setText(old==null?"-1":old.toString());boolean blocked=Boolean.TRUE.equals(x.child("blocked").getValue(Boolean.class));
+                new AlertDialog.Builder(this).setTitle(labels.get(i)).setMessage(blocked?"Currently blocked":"Currently allowed").setView(e).setNegativeButton("Close",null).setNeutralButton(blocked?"Unblock":"Block",(q,k)->ref.child("blocked").setValue(!blocked).addOnSuccessListener(y->msg("App policy saved.")).addOnFailureListener(this::error)).setPositiveButton("Set limit",(q,k)->{try{int n=Integer.parseInt(val(e));if(n<-1||n>1440)throw new Exception();ref.child("limit").setValue(n).addOnSuccessListener(y->msg("App limit saved.")).addOnFailureListener(this::error);}catch(Exception ex){msg("Enter -1 to 1440.");}}).show();
+            }).addOnFailureListener(this::error);}).setNegativeButton("Close",null).show();
+        }).addOnFailureListener(this::error);
     }
     void shareNow(String id,boolean manual){
         if(sharePending||!active||(!manual&&!autoShare))return;
