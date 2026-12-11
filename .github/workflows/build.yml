@@ -45,5 +45,18 @@ jobs:
           cp app/build/outputs/apk/child/debug/app-child-debug.apk dist/JAPZ-Kids360-Child.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: JAPZ-Family360-V2-preview
+          name: JAPZ-Family360-V3-preview
           path: dist/*.apk
+      - name: Prepare update announcement
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          gradle = Path("app/build.gradle").read_text()
+          code = int(re.search(r"versionCode\s+(\d+)", gradle).group(1))
+          name = re.search(r"versionName\s+'([^']+)'", gradle).group(1)
+          metadata = dict(versionCode=code, versionName=name, runId=os.environ["GITHUB_RUN_ID"], notes="New JAPZ Family 360 update.")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write("## Firebase update announcement\nAfter confirming the build and testing, set the appUpdates node to:\n```json\n" + json.dumps(metadata, indent=2) + "\n```\n")
+          PY

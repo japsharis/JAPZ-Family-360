@@ -31,6 +31,10 @@
         ".write": "auth != null && ((auth.token.email_verified === true && root.child('links').child($child).val() === auth.uid) || (auth.uid === $child && !newData.exists()))",
         ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1440"
       }
+    },
+    "appUpdates": {
+      ".read": true,
+      ".write": false
     }
   }
 }
