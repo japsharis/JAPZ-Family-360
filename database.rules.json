@@ -391,10 +391,10 @@
           ".write": "((auth != null && auth.uid === $parent && auth.token.email_verified === true) && root.child('links').child($child).val() === $parent) || ((auth != null && auth.uid === $child && auth.token.firebase.sign_in_provider === 'anonymous') && !newData.exists())",
           ".validate": "newData.hasChildren(['salt','hash'])",
           "salt": {
-            ".validate": "newData.isString() && newData.val().length === 24"
+            ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9+\\/]{22}==$/)"
           },
           "hash": {
-            ".validate": "newData.isString() && newData.val().length === 44"
+            ".validate": "newData.isString() && newData.val().matches(/^[A-Za-z0-9+\\/]{43}=$/)"
           },
           "$other": {
             ".validate": false
