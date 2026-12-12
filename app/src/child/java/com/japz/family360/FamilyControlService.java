@@ -82,12 +82,20 @@ public final class FamilyControlService extends AccessibilityService {
     void catalog(){apps.clear();apps.putAll(eligibleApps(this));firstInstalled.clear();for(String pkg:apps.keySet())try{firstInstalled.put(pkg,getPackageManager().getPackageInfo(pkg,0).firstInstallTime);}catch(Exception ignored){}}
     static Map<String,String> eligibleApps(Context context){
         PackageManager pm=context.getPackageManager();Map<String,String> result=new HashMap<>();Set<String> excluded=new HashSet<>();
-        excluded.add(context.getPackageName());excluded.add("com.japz.family360.parent");excluded.add("com.android.settings");excluded.add("com.android.systemui");
+        Collections.addAll(excluded,context.getPackageName(),"com.japz.family360.parent","com.japz.family360.child","com.android.settings","com.android.systemui","com.miui.securitycenter","com.miui.securityadd","com.miui.powerkeeper","com.miui.permcenter","com.android.packageinstaller","com.google.android.packageinstaller","com.google.android.permissioncontroller","com.android.permissioncontroller","com.google.android.gms","com.google.android.gsf","com.android.vending","com.xiaomi.mipicks","com.sec.android.app.samsungapps");
+        // Never restrict installed input methods or accessibility providers.
+        try{android.view.inputmethod.InputMethodManager im=context.getSystemService(android.view.inputmethod.InputMethodManager.class);if(im!=null)for(android.view.inputmethod.InputMethodInfo i:im.getInputMethodList())excluded.add(i.getPackageName());}catch(Exception ignored){}
+        try{android.view.accessibility.AccessibilityManager am=context.getSystemService(android.view.accessibility.AccessibilityManager.class);if(am!=null)for(android.accessibilityservice.AccessibilityServiceInfo i:am.getInstalledAccessibilityServiceList()){android.content.pm.ResolveInfo ri=i.getResolveInfo();if(ri!=null&&ri.serviceInfo!=null)excluded.add(ri.serviceInfo.packageName);}}catch(Exception ignored){}
+        try{android.app.admin.DevicePolicyManager dm=context.getSystemService(android.app.admin.DevicePolicyManager.class);if(dm!=null&&dm.getActiveAdmins()!=null)for(ComponentName admin:dm.getActiveAdmins())excluded.add(admin.getPackageName());}catch(Exception ignored){}
+        try{android.telecom.TelecomManager tm=context.getSystemService(android.telecom.TelecomManager.class);if(tm!=null){String dialer=tm.getDefaultDialerPackage();if(dialer!=null)excluded.add(dialer);}}catch(Exception ignored){}
+        try{String sms=android.provider.Telephony.Sms.getDefaultSmsPackage(context);if(sms!=null)excluded.add(sms);}catch(Exception ignored){}
         for(Intent i:new Intent[]{new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),new Intent(Intent.ACTION_DIAL,android.net.Uri.parse("tel:")),new Intent(Intent.ACTION_SENDTO,android.net.Uri.parse("smsto:"))})for(ResolveInfo r:pm.queryIntentActivities(i,0))if(r.activityInfo!=null)excluded.add(r.activityInfo.packageName);
-        for(ResolveInfo r:pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)){
+        ArrayList<ResolveInfo> launchable=new ArrayList<>(pm.queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0));
+        launchable.sort((a,b)->{String x=a.activityInfo==null?"":a.activityInfo.packageName,y=b.activityInfo==null?"":b.activityInfo.packageName;return x.compareTo(y);});
+        for(ResolveInfo r:launchable){
             if(r.activityInfo==null)continue;ApplicationInfo a=r.activityInfo.applicationInfo;String pkg=a.packageName;
-            if(excluded.contains(pkg)||(a.flags&(ApplicationInfo.FLAG_SYSTEM|ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))!=0||!pkg.matches("[A-Za-z0-9_.]+")||pkg.length()>180)continue;
-            if(pkg.toLowerCase(Locale.ROOT).matches(".*(emergency|dialer|telecom|contacts|permissioncontroller|medical|health|sos).*"))continue;
+            if(excluded.contains(pkg)||!a.enabled||!pkg.matches("[A-Za-z0-9_.]+")||pkg.length()>180)continue;
+            if(pkg.toLowerCase(Locale.ROOT).matches(".*(emergency|dialer|telecom|contacts|permissioncontroller|medical|health|sos|accessibility|authenticator|credential|packageinstaller|securitycenter|devicepolicy|provision|systemui).*"))continue;
             String name=r.loadLabel(pm).toString();result.put(pkg,name.substring(0,Math.min(100,name.length())));if(result.size()>=600)break;
         }return result;
     }
@@ -96,7 +104,7 @@ public final class FamilyControlService extends AccessibilityService {
         final String id=child,p=parent;final Set<String> eligiblePackages=new HashSet<>(apps.keySet());inventoryPending=true;
         new Thread(()->{try{PackageManager pm=getPackageManager();
         ArrayList<ApplicationInfo> all=new ArrayList<>(pm.getInstalledApplications(0));
-        all.sort((a,b)->a.packageName.compareTo(b.packageName));
+        all.sort((a,b)->{int cmp=Boolean.compare(eligiblePackages.contains(b.packageName),eligiblePackages.contains(a.packageName));return cmp!=0?cmp:a.packageName.compareTo(b.packageName);});
         StringBuilder sig=new StringBuilder();Map<String,Object> entries=new LinkedHashMap<>();int count=0;
         for(ApplicationInfo ai:all){
             String pkg=ai.packageName;if(pkg==null||!pkg.matches("[A-Za-z0-9_.]+")||pkg.length()>180)continue;
@@ -104,7 +112,7 @@ public final class FamilyControlService extends AccessibilityService {
             boolean eligible=eligiblePackages.contains(pkg);String name=pm.getApplicationLabel(ai).toString();name=name.substring(0,Math.min(100,name.length()));
             long lastUpdate=0,first=0;try{PackageInfo pi=pm.getPackageInfo(pkg,0);lastUpdate=pi.lastUpdateTime;first=pi.firstInstallTime;}catch(Exception ignored){}
             sig.append(pkg).append('|').append(name).append('|').append(eligible).append('|').append(lastUpdate).append(';');
-            Map<String,Object> row=new HashMap<>();row.put("name",name);row.put("controllable",eligible);row.put("system",(ai.flags&ApplicationInfo.FLAG_SYSTEM)!=0);if(eligible&&first>0)row.put("firstInstalledAt",first);
+            Map<String,Object> row=new HashMap<>();row.put("name",name);row.put("controllable",eligible);row.put("system",(ai.flags&(ApplicationInfo.FLAG_SYSTEM|ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))!=0);if(eligible&&first>0)row.put("firstInstalledAt",first);
             try{android.graphics.drawable.Drawable d=pm.getApplicationIcon(ai);android.graphics.Bitmap bitmap=android.graphics.Bitmap.createBitmap(32,32,android.graphics.Bitmap.Config.ARGB_8888);d.setBounds(0,0,32,32);d.draw(new android.graphics.Canvas(bitmap));java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);String icon=android.util.Base64.encodeToString(out.toByteArray(),android.util.Base64.NO_WRAP);if(icon.length()<=8192)row.put("icon",icon);bitmap.recycle();}catch(Exception ignored){}
             entries.put(pkg.replace('.','~'),row);
         }
@@ -114,7 +122,7 @@ public final class FamilyControlService extends AccessibilityService {
     }
     void reportAppChanges(String id,String p,Map<String,Object> now){
         if(!permitted()||!id.equals(child)||!p.equals(parent))return;
-        android.content.SharedPreferences prefs=getSharedPreferences("app_change_baseline",0);String key=id+"_"+p;
+        android.content.SharedPreferences prefs=getSharedPreferences("app_change_baseline",0);String key="v18_"+id+"_"+p;
         org.json.JSONObject current=new org.json.JSONObject(now);String previous=prefs.getString(key,null);
         if(previous==null){prefs.edit().putString(key,current.toString()).apply();return;}
         try{org.json.JSONObject old=new org.json.JSONObject(previous);Map<String,Object> changes=new HashMap<>();
