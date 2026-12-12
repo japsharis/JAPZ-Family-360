@@ -364,12 +364,40 @@ public class MainActivity extends Activity {
         for(String pkg:allowed){try{Intent launch=pm.getLaunchIntentForPackage(pkg);if(launch==null)continue;String name=pm.getApplicationLabel(pm.getApplicationInfo(pkg,0)).toString();Button app=appsAction(name,false,()->{try{startActivity(launch);}catch(Exception ex){msg("App unavailable.");}});card.addView(app,new LinearLayout.LayoutParams(-1,dp(42)));}catch(Exception ignored){}}
         Button phone=appsAction("Phone / emergency access",false,()->{try{startActivity(new Intent(Intent.ACTION_DIAL));}catch(Exception ex){msg("Phone app unavailable.");}});card.addView(phone,new LinearLayout.LayoutParams(-1,dp(42)));
     }
+    final class DashboardBlock extends LinearLayout {
+        final FirebaseUser user;final Button action;final TextView detail;
+        String child="";boolean loaded=false,blocked=false,saving=false;int generation=0;
+        DashboardBlock(FirebaseUser u){
+            super(MainActivity.this);user=u;setOrientation(1);setPadding(dp(14),dp(10),dp(14),dp(12));setBackground(premiumCard());
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.setMargins(0,dp(5),0,dp(8));setLayoutParams(lp);
+            cardText(this,"Device access",17,gold,true);detail=cardText(this,"Select a linked child",12,white,false);
+            action=coloredAction("BLOCK ALL APPS",0xff541c2b,0xffdf737e,()->toggle());addView(action,new LinearLayout.LayoutParams(-1,dp(54)));
+            cardText(this,"Always Allow apps and essential system access are exempt from the manual block. Individual app restrictions remain.",11,0xffc8c3b8,false);
+            Button manage=appsAction("Manage Always Allow apps",false,()->alwaysAllowDialog(user,child));addView(manage,new LinearLayout.LayoutParams(-1,dp(40)));paint();
+        }
+        void reset(){generation++;child="";loaded=false;blocked=false;saving=false;detail.setText("Select a linked child");paint();}
+        void bind(String id){reset();child=id;detail.setText("Reading saved policy…");paint();}
+        void unavailable(){loaded=false;detail.setText("Cannot read policy. Check Firebase and connection.");paint();}
+        void policy(DataSnapshot d){loaded=true;blocked=Boolean.TRUE.equals(d.child("paused").getValue(Boolean.class));boolean enabled=!Boolean.FALSE.equals(d.child("familyEnabled").getValue(Boolean.class));Long at=d.child("extraTime").child("at").getValue(Long.class),mins=d.child("extraTime").child("minutes").getValue(Long.class);boolean extra=at!=null&&mins!=null&&System.currentTimeMillis()<at+mins*60000L;detail.setText(blocked?(enabled?(extra?"Block saved • temporary extra time granted":"Block saved • child service must be online"):"Block saved • family controls paused"):"Manual block off • normal limits still apply");paint();}
+        void paint(){action.setEnabled(loaded&&!saving&&uidOk(child));action.setText(saving?"Saving…":blocked?"UNBLOCK APPS":"BLOCK ALL APPS");GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{blocked?0xff145132:0xff76233a,0xff18141b});bg.setCornerRadius(dp(14));bg.setStroke(dp(1),blocked?0xff7dda9d:0xffdf737e);action.setBackground(bg);}
+        void toggle(){
+            if(!loaded||saving||!uidOk(child))return;final String id=child;final int gen=generation;final boolean next=!blocked;saving=true;paint();
+            Map<String,Object> change=new HashMap<>();change.put("paused",next);
+            if(next){change.put("familyEnabled",true);change.put("extraTime",null);}
+            controls(user,id).updateChildren(change).addOnCompleteListener(task->{
+                if(gen!=generation||!id.equals(child)||!active)return;saving=false;
+                if(task.isSuccessful()){blocked=next;detail.setText(next?"Block saved • awaiting child enforcement":"Manual block removed • normal limits remain");msg(next?"Block policy saved. Child controls must be active.":"Manual block removed.");}
+                else{detail.setText("Could not save policy. Check Firebase and connection.");error(task.getException());}
+                paint();
+            });
+        }
+    }
     void parent(FirebaseUser u){
         String[] titles={"Family dashboard","Usage history","Tasks & rewards","Family map","More","Device controls"};
         shell(titles[parentTab]);body.setPadding(dp(14),dp(14),dp(14),dp(16));nav(u);
         final Long[] mins={null},target={null},timestamp={null};final String[] selected={""};
         LinearLayout profile=panel(),profileRow=new LinearLayout(this);profileRow.setGravity(Gravity.CENTER_VERTICAL);TextView avatar=graphicText("?",27,gold,true);avatar.setGravity(Gravity.CENTER);GradientDrawable avatarBg=new GradientDrawable();avatarBg.setColor(0xff31291b);avatarBg.setShape(GradientDrawable.OVAL);avatarBg.setStroke(dp(2),gold);avatar.setBackground(avatarBg);profileRow.addView(avatar,new LinearLayout.LayoutParams(dp(56),dp(56)));LinearLayout profileWords=new LinearLayout(this);profileWords.setOrientation(1);profileWords.setPadding(dp(12),0,0,0);TextView familyName=cardText(profileWords,"Choose child  ›",20,white,true);TextView childInfo=cardText(profileWords,"Child device • not selected",12,0xffc8c3b8,false);profileRow.addView(profileWords,new LinearLayout.LayoutParams(0,-2,1));profile.addView(profileRow);
-        final Ring[] ring={null};final TextView[] stamp={null},summary={null},metric={null};final ProgressBar[] usageBar={null};final DailyLimitPanel[] limits={null};final LinearLayout[] deviceBox={null};final DataSnapshot[] live={null};final TextView[] liveState={null},appName={null},appTime={null},dailyLimitText={null};final boolean[] connectedNow={false};
+        final Ring[] ring={null};final TextView[] stamp={null},summary={null},metric={null};final ProgressBar[] usageBar={null};final DailyLimitPanel[] limits={null};final LinearLayout[] deviceBox={null};final DataSnapshot[] live={null};final TextView[] liveState={null},appName={null},appTime={null},dailyLimitText={null};final boolean[] connectedNow={false};final DashboardBlock[] blockCard={null};
         Runnable paint=()->{
             boolean fresh=timestamp[0]!=null&&today(timestamp[0]);
             DataSnapshot l=live[0];Long ts=l==null?null:l.child("updatedAt").getValue(Long.class),sec=l==null?null:l.child("seconds").getValue(Long.class),session=l==null?null:l.child("sessionSeconds").getValue(Long.class);long age=ts==null?Long.MAX_VALUE:System.currentTimeMillis()-ts;boolean current=connectedNow[0]&&age>=-10000&&age<20000&&sec!=null;
@@ -387,27 +415,29 @@ public class MainActivity extends Activity {
         };
         java.util.function.Consumer<String> connect=id->{
             if(!uidOk(id)){msg("Invalid child ID.");return;}
-            clearWatch();live[0]=null;connectedNow[0]=false;selected[0]="";mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Checking family connection…");
+            clearWatch();if(blockCard[0]!=null)blockCard[0].reset();live[0]=null;connectedNow[0]=false;selected[0]="";mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Checking family connection…");
             watch(db.child("links").child(id),link->{
-                if(!u.getUid().equals(link.getValue(String.class))){live[0]=null;connectedNow[0]=false;selected[0]="";familyName.setText("Choose child  ▾");mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Child not linked.");return;}
+                if(!u.getUid().equals(link.getValue(String.class))){if(blockCard[0]!=null)blockCard[0].reset();live[0]=null;connectedNow[0]=false;selected[0]="";familyName.setText("Choose child  ▾");mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Child not linked.");return;}
                 if(id.equals(selected[0]))return;
                 selected[0]=id;rememberChild(u,id);familyName.setText(profiles(u).get(id)+"  ›");String display=profiles(u).get(id);avatar.setText(display==null||display.isEmpty()?"?":display.substring(0,1).toUpperCase(Locale.ROOT));childInfo.setText("Child device • linked");msg("Child linked");if(limits[0]!=null)limits[0].bind(id);if(deviceBox[0]!=null)renderDevicePanel(deviceBox[0],u,id);
                 watch(db.child("status").child(id),data->{if(!id.equals(selected[0]))return;mins[0]=data.child("minutes").getValue(Long.class);timestamp[0]=data.child("updatedAt").getValue(Long.class);paint.run();},()->{if(id.equals(selected[0])){mins[0]=null;timestamp[0]=null;paint.run();}});
                 watch(db.child("liveUsage").child(id).child(u.getUid()),data->{if(id.equals(selected[0])){live[0]=data;paint.run();}},()->{live[0]=null;paint.run();});
                 watch(FirebaseDatabase.getInstance().getReference(".info/connected"),data->{connectedNow[0]=Boolean.TRUE.equals(data.getValue(Boolean.class));paint.run();},()->{connectedNow[0]=false;paint.run();});
                 liveDashboardPulse=new Runnable(){public void run(){if(active&&id.equals(selected[0])){paint.run();handler.postDelayed(this,1000);}}};handler.post(liveDashboardPulse);
+                if(blockCard[0]!=null){blockCard[0].bind(id);watch(controls(u,id),data->{if(id.equals(selected[0]))blockCard[0].policy(data);},()->{if(id.equals(selected[0]))blockCard[0].unavailable();});}
                 watch(controls(u,id).child("total"),data->{if(id.equals(selected[0])){target[0]=data.getValue(Long.class);paint.run();if(limits[0]!=null)limits[0].showValue(target[0]);}},()->{if(id.equals(selected[0])){target[0]=null;paint.run();}});
-            },()->{live[0]=null;connectedNow[0]=false;selected[0]="";familyName.setText("Choose child  ▾");mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Link unavailable or removed");});
+            },()->{if(blockCard[0]!=null)blockCard[0].reset();live[0]=null;connectedNow[0]=false;selected[0]="";familyName.setText("Choose child  ▾");mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Link unavailable or removed");});
         };
         Runnable pairing=()->pairOptions(u,connect);
         profile.setOnClickListener(v->familyDialog(u,connect,pairing));familyName.setOnClickListener(v->familyDialog(u,connect,pairing));
         if(parentTab==0){
+            blockCard[0]=new DashboardBlock(u);body.addView(blockCard[0]);
             LinearLayout shortcuts=new LinearLayout(this);String[] captions={"Overview","Apps","Controls","Location"};Runnable[] actions={()->{},()->installedApps(u,selected[0]),()->{parentTab=5;render();},()->parentLocation(u,selected[0])};for(int i=0;i<captions.length;i++){final int k=i;Button t=appsAction(captions[i],i==0,actions[i]);t.setTextSize(10);t.setPadding(0,0,0,0);shortcuts.addView(t,new LinearLayout.LayoutParams(0,dp(42),1));}body.addView(shortcuts);
             LinearLayout p=panel(),heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);heading.addView(graphicText("Live screen time (today)",16,white,true),new LinearLayout.LayoutParams(0,-2,1));liveState[0]=graphicText("Not live",11,gold,true);heading.addView(liveState[0]);p.addView(heading);
             LinearLayout dataRow=new LinearLayout(this);dataRow.setGravity(Gravity.CENTER_VERTICAL);ring[0]=new Ring();dataRow.addView(ring[0],new LinearLayout.LayoutParams(0,dp(145),1));LinearLayout facts=new LinearLayout(this);facts.setOrientation(1);LinearLayout limitBox=nestedCard(facts);cardText(limitBox,"Daily limit",11,gold,true);dailyLimitText[0]=cardText(limitBox,"Not set",16,white,true);LinearLayout remaining=nestedCard(facts);cardText(remaining,"Remaining",11,gold,true);summary[0]=cardText(remaining,"Awaiting report",14,white,true);dataRow.addView(facts,new LinearLayout.LayoutParams(0,-2,1));p.addView(dataRow);
             metric[0]=cardText(p,"—",20,white,true);stamp[0]=cardText(p,"Waiting for child report",11,0xffbbbbbb,false);
             LinearLayout current=panel();cardText(current,"Current active app",15,white,true);LinearLayout currentRow=new LinearLayout(this);currentRow.setGravity(Gravity.CENTER_VERTICAL);LinearLayout appWords=new LinearLayout(this);appWords.setOrientation(1);appName[0]=cardText(appWords,"No live app shared",17,white,true);appTime[0]=cardText(appWords,"Enable sharing on Kids 360.",11,gold,false);currentRow.addView(appWords,new LinearLayout.LayoutParams(0,-2,1));Button close=coloredAction("Close app",0xff541c2b,0xffdf737e,()->sendFamilyCommand(u,selected[0],"homeAt"));currentRow.addView(close,new LinearLayout.LayoutParams(dp(96),dp(52)));current.addView(currentRow);
-            LinearLayout quick=new LinearLayout(this);String[] quickNames={"Lock now","Go home","Pause apps","Extra time"};int[] colors={0xff49256d,0xff62461c,0xff14505c,0xff145132};int[] borders={0xffad7cff,gold,0xff56cadd,0xff7dda9d};Runnable[] quickActions={()->sendFamilyCommand(u,selected[0],"lockAt"),()->sendFamilyCommand(u,selected[0],"homeAt"),()->pauseAppsDialog(u,selected[0]),()->extraTimeDialog(u,selected[0])};for(int i=0;i<quickNames.length;i++){Button q=coloredAction(quickNames[i],colors[i],borders[i],quickActions[i]);q.setTextSize(11);q.setPadding(0,0,0,0);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(52),1);lp.setMargins(dp(2),0,dp(2),0);quick.addView(q,lp);}body.addView(quick);
+            LinearLayout quick=new LinearLayout(this);String[] quickNames={"Lock now","Go home","Extra time"};int[] colors={0xff49256d,0xff62461c,0xff145132};int[] borders={0xffad7cff,gold,0xff7dda9d};Runnable[] quickActions={()->sendFamilyCommand(u,selected[0],"lockAt"),()->sendFamilyCommand(u,selected[0],"homeAt"),()->extraTimeDialog(u,selected[0])};for(int i=0;i<quickNames.length;i++){Button q=coloredAction(quickNames[i],colors[i],borders[i],quickActions[i]);q.setTextSize(11);q.setPadding(0,0,0,0);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(52),1);lp.setMargins(dp(2),0,dp(2),0);quick.addView(q,lp);}body.addView(quick);
             sectionCard("Always allow apps","Exempt selected eligible apps from the overall daily limit and pause.","Manage",()->alwaysAllowDialog(u,selected[0]));
             sectionCard("Temporary extra time","5, 10, 15 or 30 minutes of overall-limit relief.","Choose",()->extraTimeDialog(u,selected[0]));
             limits[0]=new DailyLimitPanel(u);body.addView(limits[0]);

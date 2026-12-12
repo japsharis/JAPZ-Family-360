@@ -63,7 +63,7 @@ public final class FamilyControlService extends AccessibilityService {
         boolean measured=false;try{measured=measure();}catch(Exception e){usage.clear();totalMs=0;android.util.Log.w("JAPZControls","Usage measurement unavailable",e);}
         diagnostic(!online?"Firebase offline":measured?"Connected • controls ready":"Usage access unavailable • app time limits inactive");
         applyDevice();
-        if(measured)updateLimitState();else clearLimitDisplay();enforce(foreground);
+        updateLimitState();enforce(foreground);
         if(now-lastLive>=5000||lastLive==0){lastLive=now;reportLive(measured);}
         if(now-lastReport>60000||lastReport==0){lastReport=now;report(measured);}
     }
@@ -143,7 +143,7 @@ public final class FamilyControlService extends AccessibilityService {
         boolean block=Boolean.TRUE.equals(a.child("blocked").getValue(Boolean.class))||(limit!=null&&limit>=0&&usage.containsKey(pkg)&&usage.get(pkg)>=limit*60000L)||overall;
         Long first=firstInstalled.get(pkg),since=number(policy.child("reviewSince")),approved=number(policy.child("approvedInstalls").child(pkg.replace('.','~')));if(first!=null&&since!=null&&first>=since&&!first.equals(approved))block=true;
         if(Boolean.TRUE.equals(policy.child("bedtimeEnabled").getValue(Boolean.class))){Long start=number(policy.child("bedtimeStart")),end=number(policy.child("bedtimeEnd"));int st=start==null?1260:start.intValue(),en=end==null?420:end.intValue();Calendar c=Calendar.getInstance();int n=c.get(Calendar.HOUR_OF_DAY)*60+c.get(Calendar.MINUTE);if(st!=en&&(st<en?n>=st&&n<en:n>=st||n<en))block=true;}
-        long now=SystemClock.elapsedRealtime();if(block&&now-lastHome>2000){lastHome=now;performGlobalAction(GLOBAL_ACTION_HOME);android.widget.Toast.makeText(this,overall?"Daily limit or app pause active":"App restriction active",android.widget.Toast.LENGTH_SHORT).show();if(overall){try{Intent screen=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP);startActivity(screen);}catch(Exception ignored){}}}
+        long now=SystemClock.elapsedRealtime();if(block&&now-lastHome>2000){lastHome=now;performGlobalAction(GLOBAL_ACTION_HOME);android.widget.Toast.makeText(this,overall?"Apps blocked by family policy":"App restriction active",android.widget.Toast.LENGTH_SHORT).show();if(overall){try{Intent screen=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP);startActivity(screen);}catch(Exception ignored){}}}
     }
     boolean screenAvailable(){PowerManager pm=getSystemService(PowerManager.class);KeyguardManager kg=getSystemService(KeyguardManager.class);return pm!=null&&pm.isInteractive()&&kg!=null&&!kg.isKeyguardLocked();}
     boolean alwaysAllowed(String pkg){return policy!=null&&Boolean.TRUE.equals(policy.child("alwaysAllow").child(pkg.replace('.','~')).getValue(Boolean.class));}
@@ -187,7 +187,7 @@ public final class FamilyControlService extends AccessibilityService {
     void report(boolean measured){
         if(reportPending||!permitted())return;reportPending=true;Map<String,Object> root=new HashMap<>(),items=new HashMap<>();
         for(String pkg:apps.keySet()){Map<String,Object> app=new HashMap<>();app.put("name",apps.get(pkg));app.put("minutes",Math.min(1440L,usage.getOrDefault(pkg,0L)/60000L));items.put(pkg.replace('.','~'),app);}
-        root.put("apps",items);root.put("updatedAt",ServerValue.TIMESTAMP);root.put("state",measured?"Control service active; app usage available":"Usage access missing; app limits inactive");
+        root.put("apps",items);root.put("updatedAt",ServerValue.TIMESTAMP);root.put("state",Boolean.TRUE.equals(policy.child("paused").getValue(Boolean.class))&&!extraActive()&&!Boolean.FALSE.equals(policy.child("familyEnabled").getValue(Boolean.class))?"Control service active; manual block policy loaded":measured?"Control service active; app usage available":"Usage access missing; app time limits inactive");
         Map<String,Object> changes=new HashMap<>();changes.put("controlReports/"+child+"/"+parent,root);
         if(measured){Map<String,Object> m=new HashMap<>();m.put("minutes",Math.min(1440L,totalMs/60000L));m.put("updatedAt",ServerValue.TIMESTAMP);changes.put("status/"+child,m);}
         FirebaseDatabase.getInstance().getReference().updateChildren(changes).addOnCompleteListener(t->{reportPending=false;getSharedPreferences("control_diagnostic",0).edit().putString("report",t.isSuccessful()?"Cloud report accepted":"Cloud report rejected — check published Firebase rules").putLong("reportAt",System.currentTimeMillis()).apply();if(!t.isSuccessful())android.util.Log.w("JAPZControls","Control report failed",t.getException());});
