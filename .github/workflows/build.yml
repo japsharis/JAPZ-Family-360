@@ -116,6 +116,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/usage-tests"
           javac -d "$RUNNER_TEMP/usage-tests" app/src/main/java/com/japz/family360/UsageDisplay.java tests/UsageDisplayTest.java
           java -cp "$RUNNER_TEMP/usage-tests" com.japz.family360.UsageDisplayTest
+      - name: Test entertainment category policies
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/category-tests"
+          javac -d "$RUNNER_TEMP/category-tests" app/src/main/java/com/japz/family360/FamilyCategories.java tests/FamilyCategoriesTest.java
+          java -cp "$RUNNER_TEMP/category-tests" com.japz.family360.FamilyCategoriesTest
       - name: Determine release version
         id: version
         shell: bash
