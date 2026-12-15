@@ -291,6 +291,9 @@ public class MainActivity extends Activity {
         if(fresh&&diag.contains("report"))cardText(card,diag.getString("report",""),12,0xffc8c3b8,false);
         Button repair=graphicButton("Repair control setup",()->withParentPin(u,()->{setupAuthorized=true;setupDeferred=false;getSharedPreferences("family_setup",0).edit().remove("complete").apply();render();}));card.addView(repair,new LinearLayout.LayoutParams(-1,dp(44)));
         Button refresh=appsAction("Refresh status",false,()->render());card.addView(refresh,new LinearLayout.LayoutParams(-1,dp(42)));
+        if(!access||!fresh){Button open=graphicButton("Open Android Accessibility",()->{try{startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));}catch(Exception e){msg("Open Accessibility in Android Settings.");}});card.addView(open,new LinearLayout.LayoutParams(-1,dp(44)));cardText(card,"Select JAPZ Family Controls and enable Use service. If already enabled but not reporting, review the service in Android settings.",12,white,false);}
+        Button battery=appsAction("Battery / app settings",false,()->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+getPackageName())));}catch(Exception e){msg("Open Android App info manually.");}});card.addView(battery,new LinearLayout.LayoutParams(-1,dp(42)));cardText(card,"On POCO / Xiaomi, review Battery saver and Autostart in Android settings. Only change these with the device user's agreement.",12,0xffc8c3b8,false);
+        boolean off=p.equals(cfg.getString("offline_parent",""));Switch offline=new Switch(this);offline.setText("Allow 5-minute offline limits");offline.setTextColor(white);offline.setChecked(off);card.addView(offline);cardText(card,"Only previously loaded limits during a brief connection loss. No offline remote commands. Stop controls anytime.",12,0xffc8c3b8,false);offline.setOnCheckedChangeListener((v,on)->{if(!on){cfg.edit().remove("offline_parent").apply();return;}new AlertDialog.Builder(this).setTitle("Continue agreed limits briefly offline?").setMessage("Keep existing family app restrictions active for up to five minutes after a connection interruption, while the visible service remains running. You can stop at any time.").setNegativeButton("Cancel",(d,j)->offline.setChecked(false)).setOnCancelListener(d->offline.setChecked(false)).setPositiveButton("Agree",(d,j)->{if(p.equals(childParent))cfg.edit().putString("offline_parent",p).apply();}).show();});
         if(!notifications)cardText(card,"Allow the Family Controls notification channel in Android app notification settings.",12,0xffc8c3b8,false);
     }
     void healthLine(LinearLayout card,String label,boolean ok){
@@ -321,7 +324,7 @@ public class MainActivity extends Activity {
         cardText(locationCard,"Share for one hour, even when leaving the app. Android location permission and notifications are required. The parent map provider receives map tile requests around the location. No travel history. You can stop at any time.",12,0xffc8c3b8,false);
         Dialog[] d={null};appsFooter(layout,appsAction("Not now",false,()->d[0].dismiss()),appsAction("Apply",true,()->{
             if(!active||!p.equals(childParent)){d[0].dismiss();return;}
-            if(usage.isChecked())prefs.edit().putString("live_usage_parent",p).apply();else{prefs.edit().remove("live_usage_parent").apply();db.child("liveUsage").child(u.getUid()).child(p).removeValue();}
+            if(usage.isChecked())prefs.edit().putString("live_usage_parent",p).apply();else{prefs.edit().remove("live_usage_parent").remove("offline_parent").apply();db.child("liveUsage").child(u.getUid()).child(p).removeValue();}
             boolean start=loc.isChecked();d[0].dismiss();
             if(start){
                 if(!getSystemService(NotificationManager.class).areNotificationsEnabled()){msg("Enable notifications before starting location.");return;}
@@ -334,14 +337,14 @@ public class MainActivity extends Activity {
         String p=childParent;if(!uidOk(p))return;
         new AlertDialog.Builder(this).setTitle("Safety & privacy").setMessage("You can stop sharing or family controls without a PIN. Phone, emergency access and Android settings remain available.").setItems(new String[]{"Stop live location","Stop live usage sharing","Stop all family controls","Back to phone Home"},(d,i)->{
             if(i==0){stopLiveShare();render();msg("Location sharing stopped.");}
-            else if(i==1){getSharedPreferences("family_control",0).edit().remove("live_usage_parent").apply();db.child("liveUsage").child(u.getUid()).child(p).removeValue();render();msg("Live usage sharing stopped.");}
+            else if(i==1){getSharedPreferences("family_control",0).edit().remove("live_usage_parent").remove("offline_parent").apply();db.child("liveUsage").child(u.getUid()).child(p).removeValue();render();msg("Live usage sharing stopped.");}
             else if(i==2)stopChildControls(u);
             else moveTaskToBack(true);
         }).setNegativeButton("Close",null).show();
     }
     void stopChildControls(FirebaseUser u){
         String p=childParent;setupDeferred=true;
-        getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").remove("inventory_parent").remove("live_usage_parent").apply();
+        getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").remove("inventory_parent").remove("live_usage_parent").remove("offline_parent").apply();
         getSharedPreferences("family_setup",0).edit().remove("complete").apply();
         stopService(firewallIntent());stopLiveShare();if(uidOk(p))db.child("liveUsage").child(u.getUid()).child(p).removeValue();
         childTab=0;render();msg("Controls stopped. Android settings remain available.");
@@ -349,7 +352,7 @@ public class MainActivity extends Activity {
     void liveUsageConsentCard(FirebaseUser u){
         String p=childParent;if(!uidOk(p))return;SharedPreferences prefs=getSharedPreferences("family_control",0);boolean on=p.equals(prefs.getString("live_usage_parent",""));
         sectionCard("Live usage sharing",on?"Sharing is enabled. Tap to stop.":"Share today's eligible app use and current app name with your linked parent. No messages or screen contents.","Manage",()->{
-            if(on){prefs.edit().remove("live_usage_parent").apply();db.child("liveUsage").child(u.getUid()).child(p).removeValue();render();return;}
+            if(on){prefs.edit().remove("live_usage_parent").remove("offline_parent").apply();db.child("liveUsage").child(u.getUid()).child(p).removeValue();render();return;}
             new AlertDialog.Builder(this).setTitle("Share live app usage?").setMessage("Your linked parent can see today's eligible-app use, current eligible app name and approximate session time while the visible family controls service is active. No screen images, text or messages are read. Stop sharing at any time.").setNegativeButton("Cancel",null).setPositiveButton("Agree",(d,i)->{prefs.edit().putString("live_usage_parent",p).apply();render();}).show();
         });
     }
@@ -421,7 +424,7 @@ public class MainActivity extends Activity {
         shell(titles[parentTab]);body.setPadding(dp(14),dp(14),dp(14),dp(16));nav(u);
         final Long[] mins={null},target={null},timestamp={null};final String[] selected={""};
         LinearLayout profile=panel(),profileRow=new LinearLayout(this);profileRow.setGravity(Gravity.CENTER_VERTICAL);TextView avatar=graphicText("?",27,gold,true);avatar.setGravity(Gravity.CENTER);GradientDrawable avatarBg=new GradientDrawable();avatarBg.setColor(0xff31291b);avatarBg.setShape(GradientDrawable.OVAL);avatarBg.setStroke(dp(2),gold);avatar.setBackground(avatarBg);profileRow.addView(avatar,new LinearLayout.LayoutParams(dp(56),dp(56)));LinearLayout profileWords=new LinearLayout(this);profileWords.setOrientation(1);profileWords.setPadding(dp(12),0,0,0);TextView familyName=cardText(profileWords,"Choose child  ›",20,white,true);TextView childInfo=cardText(profileWords,"Child device • not selected",12,0xffc8c3b8,false);profileRow.addView(profileWords,new LinearLayout.LayoutParams(0,-2,1));profile.addView(profileRow);
-        final Ring[] ring={null};final TextView[] stamp={null},summary={null},metric={null};final ProgressBar[] usageBar={null};final DailyLimitPanel[] limits={null};final LinearLayout[] deviceBox={null};final DataSnapshot[] live={null};final TextView[] liveState={null},appName={null},appTime={null},dailyLimitText={null};final boolean[] connectedNow={false};final DashboardBlock[] blockCard={null};
+        final Ring[] ring={null};final TextView[] stamp={null},summary={null},metric={null};final ProgressBar[] usageBar={null};final DailyLimitPanel[] limits={null};final LinearLayout[] deviceBox={null};final DataSnapshot[] live={null};final TextView[] liveState={null},appName={null},appTime={null},dailyLimitText={null};final boolean[] connectedNow={false};final DashboardBlock[] blockCard={null};final DataSnapshot[] health={null};final TextView[] healthLabel={null},commandLabel={null};final Long[] requestedLock={null},requestedHome={null};
         Runnable paint=()->{
             boolean fresh=timestamp[0]!=null&&today(timestamp[0]);
             DataSnapshot l=live[0];Long ts=l==null?null:l.child("updatedAt").getValue(Long.class),sec=l==null?null:l.child("seconds").getValue(Long.class),session=l==null?null:l.child("sessionSeconds").getValue(Long.class);long age=ts==null?Long.MAX_VALUE:System.currentTimeMillis()-ts;boolean current=connectedNow[0]&&age>=-10000&&age<20000&&sec!=null;
@@ -430,6 +433,7 @@ public class MainActivity extends Activity {
             if(dailyLimitText[0]!=null)dailyLimitText[0].setText(target[0]==null?"Not set":target[0]<0?"Unlimited":duration(target[0]));
             if(appName[0]!=null){String n=current?l.child("appName").getValue(String.class):null;appName[0].setText(n==null?"No live app shared":n);appTime[0].setText(current&&n!=null&&session!=null?"Running for "+secondsLabel(session)+" • "+Math.max(0,age/1000)+"s ago":"Active-app sharing must be enabled on Kids 360.");}
             if(childInfo!=null&&uidOk(selected[0]))childInfo.setText(current?"● Live usage report":"Child device • linked");
+            if(healthLabel[0]!=null){DataSnapshot h=health[0];Long ht=h==null?null:h.child("updatedAt").getValue(Long.class);boolean recent=connectedNow[0]&&ht!=null&&ControlReliability.fresh(System.currentTimeMillis(),ht,45000L);healthLabel[0].setText(!uidOk(selected[0])?"Choose a linked child":recent?(Boolean.TRUE.equals(h.child("policyEnabled").getValue(Boolean.class))?"● Control service reporting":"● Service reporting • policy paused"):"⚠ Control service not confirmed — check child permissions / internet");healthLabel[0].setTextColor(recent?0xff83d7a2:gold);if(commandLabel[0]!=null){StringBuilder text=new StringBuilder();for(String name:new String[]{"lock","home"}){Long requested=name.equals("lock")?requestedLock[0]:requestedHome[0];Long ack=h==null?null:h.child(name+"At").getValue(Long.class);String result=h==null?null:h.child(name+"Result").getValue(String.class);if(requested!=null){if(text.length()>0)text.append("\n");text.append(name.equals("lock")?"Lock: ":"Close/Home: ");text.append(ack!=null&&ack.equals(requested)&&result!=null?result:ControlReliability.fresh(System.currentTimeMillis(),requested,60000L)?"Waiting for child acknowledgement":"No acknowledgement / expired");}}commandLabel[0].setText(text.length()==0?"No recent remote command":text.toString());}}
             if(stamp[0]!=null)stamp[0].setText(timestamp[0]==null?"No shared report":"Last shared "+new java.text.SimpleDateFormat("dd MMM, HH:mm",Locale.getDefault()).format(new Date(timestamp[0]))+(fresh?"":" • earlier"));
             if(summary[0]!=null){if(target[0]==null)summary[0].setText("Daily goal not set");else if(mins[0]==null||!fresh)summary[0].setText("Goal: "+duration(target[0])+" • awaiting report");else{long left=target[0]-mins[0];summary[0].setText(left>0?duration(left)+" remaining":left==0?"Goal reached":duration(-left)+" over goal");}}
             if(metric[0]!=null)metric[0].setText(current?secondsLabel(sec):mins[0]==null?"—":duration(mins[0])+(fresh?"":" • earlier"));
@@ -439,22 +443,25 @@ public class MainActivity extends Activity {
         };
         java.util.function.Consumer<String> connect=id->{
             if(!uidOk(id)){msg("Invalid child ID.");return;}
-            clearWatch();if(blockCard[0]!=null)blockCard[0].reset();live[0]=null;connectedNow[0]=false;selected[0]="";mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Checking family connection…");
+            clearWatch();health[0]=null;requestedLock[0]=null;requestedHome[0]=null;if(blockCard[0]!=null)blockCard[0].reset();live[0]=null;connectedNow[0]=false;selected[0]="";mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Checking family connection…");
             watch(db.child("links").child(id),link->{
-                if(!u.getUid().equals(link.getValue(String.class))){if(blockCard[0]!=null)blockCard[0].reset();live[0]=null;connectedNow[0]=false;selected[0]="";familyName.setText("Choose child  ▾");mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Child not linked.");return;}
+                if(!u.getUid().equals(link.getValue(String.class))){health[0]=null;requestedLock[0]=null;requestedHome[0]=null;if(blockCard[0]!=null)blockCard[0].reset();live[0]=null;connectedNow[0]=false;selected[0]="";familyName.setText("Choose child  ▾");mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Child not linked.");return;}
                 if(id.equals(selected[0]))return;
                 selected[0]=id;rememberChild(u,id);familyName.setText(profiles(u).get(id)+"  ›");String display=profiles(u).get(id);avatar.setText(display==null||display.isEmpty()?"?":display.substring(0,1).toUpperCase(Locale.ROOT));childInfo.setText("Child device • linked");msg("Child linked");if(limits[0]!=null)limits[0].bind(id);if(deviceBox[0]!=null)renderDevicePanel(deviceBox[0],u,id);
+                watch(db.child("controlHealth").child(id).child(u.getUid()),data->{if(id.equals(selected[0])){health[0]=data;paint.run();}},()->{if(id.equals(selected[0])){health[0]=null;paint.run();}});
+                watch(controls(u,id),data->{if(id.equals(selected[0])){requestedLock[0]=data.child("lockAt").getValue(Long.class);requestedHome[0]=data.child("homeAt").getValue(Long.class);paint.run();}},()->{if(id.equals(selected[0])){requestedLock[0]=null;requestedHome[0]=null;paint.run();}});
                 watch(db.child("status").child(id),data->{if(!id.equals(selected[0]))return;mins[0]=data.child("minutes").getValue(Long.class);timestamp[0]=data.child("updatedAt").getValue(Long.class);paint.run();},()->{if(id.equals(selected[0])){mins[0]=null;timestamp[0]=null;paint.run();}});
                 watch(db.child("liveUsage").child(id).child(u.getUid()),data->{if(id.equals(selected[0])){live[0]=data;paint.run();}},()->{live[0]=null;paint.run();});
                 watch(FirebaseDatabase.getInstance().getReference(".info/connected"),data->{connectedNow[0]=Boolean.TRUE.equals(data.getValue(Boolean.class));paint.run();},()->{connectedNow[0]=false;paint.run();});
                 liveDashboardPulse=new Runnable(){public void run(){if(active&&id.equals(selected[0])){paint.run();handler.postDelayed(this,1000);}}};handler.post(liveDashboardPulse);
                 if(blockCard[0]!=null){blockCard[0].bind(id);watch(controls(u,id),data->{if(id.equals(selected[0]))blockCard[0].policy(data);},()->{if(id.equals(selected[0]))blockCard[0].unavailable();});watch(db.child("installedApps").child(id).child(u.getUid()),data->{if(id.equals(selected[0]))blockCard[0].catalog(data);},()->{if(id.equals(selected[0]))blockCard[0].catalog(null);});watch(db.child("controlReports").child(id).child(u.getUid()),data->{if(id.equals(selected[0]))blockCard[0].usage(data);},()->{if(id.equals(selected[0]))blockCard[0].usage(null);});}
                 watch(controls(u,id).child("total"),data->{if(id.equals(selected[0])){target[0]=data.getValue(Long.class);paint.run();if(limits[0]!=null)limits[0].showValue(target[0]);}},()->{if(id.equals(selected[0])){target[0]=null;paint.run();}});
-            },()->{if(blockCard[0]!=null)blockCard[0].reset();live[0]=null;connectedNow[0]=false;selected[0]="";familyName.setText("Choose child  ▾");mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Link unavailable or removed");});
+            },()->{health[0]=null;requestedLock[0]=null;requestedHome[0]=null;if(blockCard[0]!=null)blockCard[0].reset();live[0]=null;connectedNow[0]=false;selected[0]="";familyName.setText("Choose child  ▾");mins[0]=null;target[0]=null;timestamp[0]=null;paint.run();msg("Link unavailable or removed");});
         };
         Runnable pairing=()->pairOptions(u,connect);
         profile.setOnClickListener(v->familyDialog(u,connect,pairing));familyName.setOnClickListener(v->familyDialog(u,connect,pairing));
         if(parentTab==0){
+            LinearLayout connection=panel();cardText(connection,"Control engine",17,gold,true);healthLabel[0]=cardText(connection,"Waiting for child service",14,gold,true);commandLabel[0]=cardText(connection,"No recent remote command",12,white,false);cardText(connection,"An accepted Android action is not a guarantee that a screen remains locked. Missing heartbeat means control is not confirmed.",11,0xffc8c3b8,false);
             blockCard[0]=new DashboardBlock(u);body.addView(blockCard[0]);
             LinearLayout shortcuts=new LinearLayout(this);String[] captions={"Overview","Apps","Controls","Location"};Runnable[] actions={()->{},()->installedApps(u,selected[0]),()->{parentTab=5;render();},()->parentLocation(u,selected[0])};for(int i=0;i<captions.length;i++){final int k=i;Button t=appsAction(captions[i],i==0,actions[i]);t.setTextSize(10);t.setPadding(0,0,0,0);shortcuts.addView(t,new LinearLayout.LayoutParams(0,dp(42),1));}body.addView(shortcuts);
             LinearLayout p=panel(),heading=new LinearLayout(this);heading.setGravity(Gravity.CENTER_VERTICAL);heading.addView(graphicText("Live screen time (today)",16,white,true),new LinearLayout.LayoutParams(0,-2,1));liveState[0]=graphicText("Not live",11,gold,true);heading.addView(liveState[0]);p.addView(heading);
@@ -564,7 +571,7 @@ public class MainActivity extends Activity {
         }).show();
     }
     void clearExtras(Map<String,Object> changes,String id,String parent){
-        if(uidOk(parent))for(String key:new String[]{"sharedApps","dailyHistory","taskFlow","controls","controlReports","installedApps","parentPins","liveLocations","appChanges","liveUsage"})changes.put(key+"/"+id+"/"+parent,null);
+        if(uidOk(parent))for(String key:new String[]{"sharedApps","dailyHistory","taskFlow","controls","controlReports","installedApps","parentPins","liveLocations","appChanges","liveUsage","controlHealth"})changes.put(key+"/"+id+"/"+parent,null);
     }
     EditText dialogField(String hint,boolean number){
         EditText e=new EditText(this);e.setHint(hint);e.setTextColor(white);e.setHintTextColor(0xffaaaaaa);e.setPadding(dp(20),dp(12),dp(20),dp(12));e.setSingleLine(true);
@@ -853,7 +860,7 @@ public class MainActivity extends Activity {
         if(!uidOk(childParent)){msg("No linked parent.");return;}
         String p=childParent,id=u.getUid();
         new AlertDialog.Builder(this).setTitle("Disconnect family?").setMessage("Stop controls and erase shared family data.").setNegativeButton("Cancel",null).setPositiveButton("Disconnect",(d,i)->{
-            getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").remove("inventory_parent").remove("live_usage_parent").apply();getSharedPreferences("family_setup",0).edit().clear().apply();setupDeferred=false;stopService(firewallIntent());stopLiveShare();Map<String,Object> m=new HashMap<>();m.put("links/"+id,null);m.put("status/"+id,null);m.put("goals/"+id,null);m.put("familyPlans/"+id+"/"+p,null);m.put("familyLocations/"+id+"/"+p,null);clearExtras(m,id,p);
+            getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").remove("inventory_parent").remove("live_usage_parent").remove("offline_parent").apply();getSharedPreferences("family_setup",0).edit().clear().apply();setupDeferred=false;stopService(firewallIntent());stopLiveShare();Map<String,Object> m=new HashMap<>();m.put("links/"+id,null);m.put("status/"+id,null);m.put("goals/"+id,null);m.put("familyPlans/"+id+"/"+p,null);m.put("familyLocations/"+id+"/"+p,null);clearExtras(m,id,p);
             db.updateChildren(m).addOnSuccessListener(x->{childParent="";render();msg("Family disconnected.");}).addOnFailureListener(this::error);
         }).show();
     }

@@ -123,6 +123,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/category-tests"
           javac -d "$RUNNER_TEMP/category-tests" app/src/main/java/com/japz/family360/FamilyCategories.java tests/FamilyCategoriesTest.java
           java -cp "$RUNNER_TEMP/category-tests" com.japz.family360.FamilyCategoriesTest
+      - name: Test control reliability guards
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/control-tests"
+          javac -d "$RUNNER_TEMP/control-tests" app/src/main/java/com/japz/family360/ControlReliability.java tests/ControlReliabilityTest.java
+          java -cp "$RUNNER_TEMP/control-tests" com.japz.family360.ControlReliabilityTest
       - name: Determine release version
         id: version
         shell: bash
