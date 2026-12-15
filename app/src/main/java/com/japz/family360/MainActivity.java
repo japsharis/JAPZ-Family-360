@@ -22,6 +22,8 @@ public class MainActivity extends Activity {
     private final int gold=0xffe4bd65, white=0xfffaf7ef, dark=0xff0c0b09;
     private LinearLayout body, root;
     private int parentTab=0, childTab=0;
+    private String settingsVerifiedParent="";
+    private int settingsPinEpoch=0;
     private boolean setupDeferred=false, setupAuthorized=false;
     private String parentToken="", pendingParentToken="";
     private DatabaseReference parentInviteRef;
@@ -54,7 +56,7 @@ public class MainActivity extends Activity {
         watchedRefs.add(ref);watchedListeners.add(l);ref.addValueEventListener(l);
     }
     @Override protected void onStart(){super.onStart();active=true;render();checkForUpdate(false);}
-    @Override protected void onStop(){active=false;if(liveLocationDialog!=null){liveLocationDialog.dismiss();liveLocationDialog=null;}stopParentLinkWatch();stopInviteWatch();if(updater!=null)updater.stop();autoShare=false;handler.removeCallbacks(tick);clearWatch();super.onStop();}
+    @Override protected void onStop(){active=false;resetSettingsPin();if(liveLocationDialog!=null){liveLocationDialog.dismiss();liveLocationDialog=null;}stopParentLinkWatch();stopInviteWatch();if(updater!=null)updater.stop();autoShare=false;handler.removeCallbacks(tick);clearWatch();super.onStop();}
     @Override protected void onDestroy(){handler.removeCallbacksAndMessages(null);if(updater!=null)updater.stop();clearWatch();super.onDestroy();}
 
     @Override public void onCreate(Bundle b) {
@@ -270,7 +272,7 @@ public class MainActivity extends Activity {
     }
     @Override public void onBackPressed(){
         if(!BuildConfig.IS_PARENT){
-            if(childTab!=0){childTab=0;render();}
+            if(childTab!=0){resetSettingsPin();childTab=0;render();}
             else moveTaskToBack(true);
             return;
         }
@@ -347,7 +349,7 @@ public class MainActivity extends Activity {
         getSharedPreferences("family_control",0).edit().remove("parent").remove("vpn_parent").remove("inventory_parent").remove("live_usage_parent").remove("offline_parent").apply();
         getSharedPreferences("family_setup",0).edit().remove("complete").apply();
         stopService(firewallIntent());stopLiveShare();if(uidOk(p))db.child("liveUsage").child(u.getUid()).child(p).removeValue();
-        childTab=0;render();msg("Controls stopped. Android settings remain available.");
+        resetSettingsPin();childTab=0;render();msg("Controls stopped. Android settings remain available.");
     }
     void liveUsageConsentCard(FirebaseUser u){
         String p=childParent;if(!uidOk(p))return;SharedPreferences prefs=getSharedPreferences("family_control",0);boolean on=p.equals(prefs.getString("live_usage_parent",""));
@@ -725,11 +727,47 @@ public class MainActivity extends Activity {
         label("Set up with your parent. The app can limit selected nonessential apps, report screen time and apply device controls only after permissions are enabled. Calls, emergency access, Android Settings and the ability to stop controls remain available.",15,white);
         button("Continue",()->{busy=true;auth.signInAnonymously().addOnSuccessListener(x->render()).addOnFailureListener(this::error);});
     }
+    void resetSettingsPin(){settingsVerifiedParent="";settingsPinEpoch++;}
+    void settingsPinScreen(FirebaseUser u){
+        final String p=childParent;final int epoch=settingsPinEpoch;
+        LinearLayout gate=panel();gate.setGravity(Gravity.CENTER_HORIZONTAL);
+        ImageView hero=new ImageView(this);hero.setImageResource(R.drawable.limit_hero);hero.setContentDescription("Parent settings lock");gate.addView(hero,new LinearLayout.LayoutParams(-1,dp(120)));
+        TextView heading=cardText(gate,"Parent verification",24,gold,true);heading.setGravity(Gravity.CENTER);
+        cardText(gate,"Enter your 6-digit parent PIN to open protected settings.",14,white,false).setGravity(Gravity.CENTER);
+        EditText pin=dialogField("6-digit parent PIN",true);pin.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_VARIATION_PASSWORD);pin.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(6)});pin.setSingleLine(true);pin.setGravity(Gravity.CENTER);pin.setTextSize(22);pin.setBackground(premiumCard());gate.addView(pin,new LinearLayout.LayoutParams(-1,dp(58)));
+        TextView feedback=cardText(gate,"Your parent sets this PIN in Family 360.",12,0xffc8c3b8,false);
+        final boolean[] pending={false};final Button[] confirm={null};
+        Runnable verify=()->{
+            if(pending[0]||!settingsGateCurrent(gate,p,epoch))return;
+            String value=pin.getText().toString();if(!value.matches("[0-9]{6}")){feedback.setText("Enter exactly six digits.");return;}
+            pin.setText("");pending[0]=true;confirm[0].setEnabled(false);feedback.setText("Checking parent PIN…");
+            db.child("parentPins").child(u.getUid()).child(p).get().addOnSuccessListener(data->{
+                if(!settingsGateCurrent(gate,p,epoch))return;
+                if(!data.exists()){pending[0]=false;confirm[0].setEnabled(true);feedback.setText("No parent PIN configured. Set one in Family 360 first.");return;}
+                String salt=data.child("salt").getValue(String.class),hash=data.child("hash").getValue(String.class);
+                new Thread(()->{
+                    boolean ok=PinStore.verify(MainActivity.this,value,salt,hash,p);
+                    runOnUiThread(()->{
+                        if(!settingsGateCurrent(gate,p,epoch))return;pending[0]=false;confirm[0].setEnabled(true);
+                        if(ok){settingsVerifiedParent=p;android.view.inputmethod.InputMethodManager im=getSystemService(android.view.inputmethod.InputMethodManager.class);if(im!=null)im.hideSoftInputFromWindow(pin.getWindowToken(),0);render();}
+                        else feedback.setText("Incorrect PIN or temporary retry limit. Try again.");
+                    });
+                },"settings-pin-verify").start();
+            }).addOnFailureListener(e->{if(!settingsGateCurrent(gate,p,epoch))return;pending[0]=false;confirm[0].setEnabled(true);feedback.setText("Cannot verify PIN. Check internet and Firebase permissions.");});
+        };
+        confirm[0]=graphicButton("VERIFY PIN",verify);gate.addView(confirm[0],new LinearLayout.LayoutParams(-1,dp(48)));
+        pin.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);pin.setOnEditorActionListener((v,action,event)->{if(action==android.view.inputmethod.EditorInfo.IME_ACTION_DONE){verify.run();return true;}return false;});
+        Button home=appsAction("Continue to Home",false,()->{resetSettingsPin();childTab=0;render();});gate.addView(home,new LinearLayout.LayoutParams(-1,dp(44)));
+        Button tasks=appsAction("My tasks",false,()->{resetSettingsPin();childTab=2;render();});gate.addView(tasks,new LinearLayout.LayoutParams(-1,dp(44)));
+        Button safety=appsAction("Safety & privacy",false,()->safetyDialog(u));gate.addView(safety,new LinearLayout.LayoutParams(-1,dp(44)));
+        cardText(gate,"No PIN is needed for Home, tasks, safety controls or Android settings.",12,0xffc8c3b8,false).setGravity(Gravity.CENTER);
+    }
+    boolean settingsGateCurrent(View gate,String p,int epoch){return active&&childTab==1&&epoch==settingsPinEpoch&&p.equals(childParent)&&gate.isAttachedToWindow();}
     void childNavigation(){
         LinearLayout nav=new LinearLayout(this);nav.setBackgroundColor(0xff202020);root.addView(nav,new LinearLayout.LayoutParams(-1,dp(62)));
         String[] tabs={"⌂  Home","✓  Tasks","⚙  Settings"};
         int[] tabIds={0,2,1};
-        for(int i=0;i<tabs.length;i++){final int n=tabIds[i];TextView t=new TextView(this);t.setText(tabs[i]);t.setTextSize(14);t.setGravity(Gravity.CENTER);t.setTextColor(n==childTab?gold:white);nav.addView(t,new LinearLayout.LayoutParams(0,-1,1));t.setOnClickListener(v->{childTab=n;render();});}
+        for(int i=0;i<tabs.length;i++){final int n=tabIds[i];TextView t=new TextView(this);t.setText(tabs[i]);t.setTextSize(14);t.setGravity(Gravity.CENTER);t.setTextColor(n==childTab?gold:white);nav.addView(t,new LinearLayout.LayoutParams(0,-1,1));t.setOnClickListener(v->{if(childTab!=n)resetSettingsPin();childTab=n;render();});}
     }
     void child(FirebaseUser u){
         shell(childTab==0?"Home":childTab==2?"My tasks":"Settings");body.setPadding(dp(18),dp(24),dp(18),dp(24));
@@ -738,9 +776,9 @@ public class MainActivity extends Activity {
         final String[] shown={null};
         watch(db.child("links").child(id),data->{
             String p=data.getValue(String.class);childParent=p==null?"":p;connected.setText(uidOk(childParent)?"Family connected":"Not paired");
-            if(!childParent.equals(shown[0])){shown[0]=childParent;while(body.getChildCount()>header)body.removeViewAt(header);childContent(u);}
+            if(!childParent.equals(shown[0])){if(!settingsVerifiedParent.equals(childParent))resetSettingsPin();shown[0]=childParent;while(body.getChildCount()>header)body.removeViewAt(header);childContent(u);}
             if(!pendingParentToken.isEmpty()&&!uidOk(childParent)){String token=pendingParentToken;pendingParentToken="";acceptParentLink(u,token);}
-        },()->{childParent="";connected.setText("Connection unavailable");if(shown[0]==null){while(body.getChildCount()>header)body.removeViewAt(header);button("Retry connection",()->render());}});
+        },()->{resetSettingsPin();childParent="";connected.setText("Connection unavailable");while(body.getChildCount()>header)body.removeViewAt(header);button("Retry connection",()->render());button("Back to phone Home",()->moveTaskToBack(true));});
     }
     void childContent(FirebaseUser u){
         String id=u.getUid();if(setupComplete())getSharedPreferences("family_setup",0).edit().putBoolean("ever_"+childParent,true).apply();
@@ -764,14 +802,15 @@ public class MainActivity extends Activity {
             sectionCard("My tasks","View activities assigned by your parent and send completion for review.","Open tasks",()->childTask(id));
             sectionCard("My family plan","View family schedules and rewards.","Open plan",()->childPlan(id));
             sectionCard("App removal requests","Review requests from your parent.","View requests",()->childRemovalRequests(u));
-            button("Back to app Home",()->{childTab=0;render();});
+            button("Back to app Home",()->{resetSettingsPin();childTab=0;render();});
         }else{
+            if(!childParent.equals(settingsVerifiedParent)){settingsPinScreen(u);return;}
             controlHealthCard(u);
             sharingStatusCard(u);
             LinearLayout setupCard=panel();ImageView hero=new ImageView(this);hero.setImageResource(R.drawable.control_hero);setupCard.addView(hero,new LinearLayout.LayoutParams(-1,dp(100)));cardText(setupCard,"PERMISSION SETUP",11,gold,true);cardText(setupCard,setupComplete()?"Setup complete":"Continue setup",21,white,true);cardText(setupCard,"Device access   •   Usage access   •   Complete",12,0xffc8c3b8,false);Button review=graphicButton("Review permissions  ›",()->withParentPin(u,()->{setupAuthorized=true;getSharedPreferences("family_setup",0).edit().remove("complete").apply();setupDeferred=false;render();}));setupCard.addView(review,new LinearLayout.LayoutParams(-1,dp(44)));
             sectionCard("Parent control settings","Parent PIN required for routine permission changes.","Manage settings",()->withParentPin(u,()->new AlertDialog.Builder(this).setTitle("Family controls").setItems(new String[]{"Review permissions","Stop family controls"},(d,i)->{if(i==0){setupAuthorized=true;getSharedPreferences("family_setup",0).edit().remove("complete").apply();setupDeferred=false;render();}else stopChildControls(u);}).show()));
             sectionCard("Safety & privacy","Stop sharing or controls at any time. No PIN needed.","Open safety controls",()->safetyDialog(u));
-            button("Back to app Home",()->{childTab=0;render();});
+            button("Back to app Home",()->{resetSettingsPin();childTab=0;render();});
             sectionCard("Unlink device","Parent PIN required when configured.","Unlink",()->withParentPin(u,()->unlinkChild(u)));
             button("Check for updates",()->checkForUpdate(true));
             label("Parent PIN protects routine settings. Safety & privacy and Android settings remain available without a PIN.",12,0xffc8c3b8);
