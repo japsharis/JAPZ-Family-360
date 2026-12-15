@@ -361,13 +361,15 @@ public class MainActivity extends Activity {
     void childLimitCard(FirebaseUser u){
         SharedPreferences p=getSharedPreferences("family_limit_display",0);long age=System.currentTimeMillis()-p.getLong("updated",0);if(!childParent.equals(p.getString("parent",""))||age<0||age>15000||!p.getBoolean("limited",false))return;
         LinearLayout card=panel();ImageView hero=new ImageView(this);hero.setImageResource(R.drawable.limit_hero);card.addView(hero,new LinearLayout.LayoutParams(-1,dp(135)));
-        TextView heading=cardText(card,p.getBoolean("paused",false)?"Apps paused":"Daily limit reached",25,gold,true);heading.setGravity(Gravity.CENTER);
-        cardText(card,"You can still use permitted apps, phone calls and emergency access.",14,white,false).setGravity(Gravity.CENTER);
-        LinearLayout values=nestedCard(card);cardText(values,"Entertainment limit  •  "+(p.getLong("limit",-1)<0?"Unlimited":duration(p.getLong("limit",0))),15,white,true);cardText(values,"Entertainment used  •  "+duration(p.getLong("used",0)),15,gold,true);
+        boolean bedtime=p.getBoolean("bedtime",false);TextView heading=cardText(card,bedtime?"Bedtime active":p.getBoolean("paused",false)?"Apps paused":"Daily limit reached",25,gold,true);heading.setGravity(Gravity.CENTER);
+        cardText(card,bedtime?"Eligible apps are restricted until "+clockLabel(p.getInt("bedtimeEnd",420))+". Phone, emergency access and safety controls remain available.":"You can still use permitted apps, phone calls and emergency access.",14,white,false).setGravity(Gravity.CENTER);
+        if(!bedtime){LinearLayout values=nestedCard(card);cardText(values,"Entertainment limit  •  "+(p.getLong("limit",-1)<0?"Unlimited":duration(p.getLong("limit",0))),15,white,true);cardText(values,"Entertainment used  •  "+duration(p.getLong("used",0)),15,gold,true);
         cardText(card,"Always Allow apps",16,0xff83d7a2,true);
         Set<String> allowed=p.getStringSet("allowed",Collections.emptySet());android.content.pm.PackageManager pm=getPackageManager();
         for(String pkg:allowed){try{Intent launch=pm.getLaunchIntentForPackage(pkg);if(launch==null)continue;String name=pm.getApplicationLabel(pm.getApplicationInfo(pkg,0)).toString();Button app=appsAction(name,false,()->{try{startActivity(launch);}catch(Exception ex){msg("App unavailable.");}});card.addView(app,new LinearLayout.LayoutParams(-1,dp(42)));}catch(Exception ignored){}}
+        }
         Button phone=appsAction("Phone / emergency access",false,()->{try{startActivity(new Intent(Intent.ACTION_DIAL));}catch(Exception ex){msg("Phone app unavailable.");}});card.addView(phone,new LinearLayout.LayoutParams(-1,dp(42)));
+        if(bedtime){handler.postDelayed(new Runnable(){public void run(){if(!active||!card.isAttachedToWindow())return;long age=System.currentTimeMillis()-p.getLong("updated",0);if(!p.getBoolean("bedtime",false)||age<0||age>15000){card.setVisibility(View.GONE);return;}handler.postDelayed(this,3000);}},3000);}
     }
     final class DashboardBlock extends LinearLayout {
         final FirebaseUser user;final Button action,edit;final TextView detail,limitText,remaining,availableTime,blockedTime;
@@ -956,9 +958,9 @@ public class MainActivity extends Activity {
             controlToggle(container,ref,"internetEnabled","Internet filter","Pause or apply selected app internet restrictions. Child VPN required.",!Boolean.FALSE.equals(data.child("internetEnabled").getValue(Boolean.class)));
             Button choose=graphicButton("Choose internet apps",()->installedApps(u,id));container.addView(choose,new LinearLayout.LayoutParams(-1,dp(42)));
             controlToggle(container,ref,"familyEnabled","Family controls","Pause or resume app time-limit policies. Child consent and permissions required.",!Boolean.FALSE.equals(data.child("familyEnabled").getValue(Boolean.class)));
-            controlToggle(container,ref,"bedtimeEnabled","Bedtime mode","Limit eligible apps during the selected daily hours.",Boolean.TRUE.equals(data.child("bedtimeEnabled").getValue(Boolean.class)));
+            controlToggle(container,ref,"bedtimeEnabled","Bedtime mode","Automatically lock once during bedtime when safe, then restrict all eligible apps, including Always Available, until the end. Phone and emergency access remain available.",Boolean.TRUE.equals(data.child("bedtimeEnabled").getValue(Boolean.class)));
             LinearLayout schedule=nestedCard(container);Long start=data.child("bedtimeStart").getValue(Long.class),end=data.child("bedtimeEnd").getValue(Long.class);
-            TextView period=cardText(schedule,clockLabel(start==null?1260:start.intValue())+" – "+clockLabel(end==null?420:end.intValue()),17,gold,true);
+            TextView period=cardText(schedule,clockLabel(start==null?1260:start.intValue())+" – "+clockLabel(end==null?420:end.intValue()),17,gold,true);cardText(schedule,"Schedule uses the child phone’s local time. At the end, normal daily and individual limits resume. Keep family controls enabled.",12,0xffc8c3b8,false);
             Button edit=graphicButton("Set bedtime hours",()->new TimePickerDialog(this,(picker,h,m)->new TimePickerDialog(this,(finish,eh,em)->{int st=h*60+m,en=eh*60+em;if(st==en){msg("Choose different start and end times.");return;}Map<String,Object> change=new HashMap<>();change.put("bedtimeStart",st);change.put("bedtimeEnd",en);ref.updateChildren(change).addOnSuccessListener(x->{period.setText(clockLabel(st)+" – "+clockLabel(en));msg("Bedtime saved.");}).addOnFailureListener(this::error);},7,0,true).show(),21,0,true).show());schedule.addView(edit,new LinearLayout.LayoutParams(-1,dp(42)));
         }).addOnFailureListener(this::error);
     }

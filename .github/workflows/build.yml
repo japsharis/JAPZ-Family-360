@@ -130,6 +130,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/control-tests"
           javac -d "$RUNNER_TEMP/control-tests" app/src/main/java/com/japz/family360/ControlReliability.java tests/ControlReliabilityTest.java
           java -cp "$RUNNER_TEMP/control-tests" com.japz.family360.ControlReliabilityTest
+      - name: Test bedtime schedule
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bedtime-tests"
+          javac -d "$RUNNER_TEMP/bedtime-tests" app/src/main/java/com/japz/family360/BedtimeSchedule.java tests/BedtimeScheduleTest.java
+          java -cp "$RUNNER_TEMP/bedtime-tests" com.japz.family360.BedtimeScheduleTest
       - name: Determine release version
         id: version
         shell: bash

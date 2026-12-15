@@ -65,7 +65,7 @@ public final class FamilyControlService extends AccessibilityService {
         if(online&&linked&&ready)verifiedOnline=true;
         diagnostic(!online?(localPermitted()?"Offline • previously approved limits active temporarily":"Firebase offline • controls paused"):measured?"Connected • controls ready":"Usage access unavailable • app time limits inactive");
         applyDevice();
-        updateLimitState();enforce(foreground);
+        updateLimitState();applyBedtimeLock();enforce(foreground);
         if(now-lastLive>=5000||lastLive==0){lastLive=now;reportLive(measured);}
         if(now-lastReport>60000||lastReport==0){lastReport=now;report(measured);}
         if(online&&(now-lastHealth>=15000||lastHealth==0))sendHealth(measured);
@@ -154,8 +154,26 @@ public final class FamilyControlService extends AccessibilityService {
         boolean overall=(dailyReached()||(Boolean.TRUE.equals(policy.child("paused").getValue(Boolean.class))&&!extraActive()))&&!alwaysAllowed(pkg);
         boolean block=Boolean.TRUE.equals(a.child("blocked").getValue(Boolean.class))||(limit!=null&&limit>=0&&usage.containsKey(pkg)&&usage.get(pkg)>=limit*60000L)||overall;
         Long first=firstInstalled.get(pkg),since=number(policy.child("reviewSince")),approved=number(policy.child("approvedInstalls").child(pkg.replace('.','~')));if(first!=null&&since!=null&&first>=since&&!first.equals(approved))block=true;
-        if(Boolean.TRUE.equals(policy.child("bedtimeEnabled").getValue(Boolean.class))){Long start=number(policy.child("bedtimeStart")),end=number(policy.child("bedtimeEnd"));int st=start==null?1260:start.intValue(),en=end==null?420:end.intValue();Calendar c=Calendar.getInstance();int n=c.get(Calendar.HOUR_OF_DAY)*60+c.get(Calendar.MINUTE);if(st!=en&&(st<en?n>=st&&n<en:n>=st||n<en))block=true;}
-        long now=SystemClock.elapsedRealtime();if(block&&now-lastHome>2000){lastHome=now;performGlobalAction(GLOBAL_ACTION_HOME);android.widget.Toast.makeText(this,overall?"Apps blocked by family policy":"App restriction active",android.widget.Toast.LENGTH_SHORT).show();if(overall){try{Intent screen=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP);startActivity(screen);}catch(Exception ignored){}}}
+        boolean bedtime=bedtimeActive();if(bedtime)block=true;
+        long now=SystemClock.elapsedRealtime();if(block&&now-lastHome>2000){lastHome=now;performGlobalAction(GLOBAL_ACTION_HOME);android.widget.Toast.makeText(this,bedtime?"Bedtime • apps unavailable until morning":overall?"Apps blocked by family policy":"App restriction active",android.widget.Toast.LENGTH_SHORT).show();if(overall&&!bedtime){try{Intent screen=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP);startActivity(screen);}catch(Exception ignored){}}}
+    }
+    int bedtimeMinute(String key,int fallback){Long n=policy==null?null:number(policy.child(key));return n==null?fallback:n.intValue();}
+    boolean bedtimeActive(){return localPermitted()&&!Boolean.FALSE.equals(policy.child("familyEnabled").getValue(Boolean.class))&&Boolean.TRUE.equals(policy.child("bedtimeEnabled").getValue(Boolean.class))&&BedtimeSchedule.active(bedtimeMinute("bedtimeStart",1260),bedtimeMinute("bedtimeEnd",420),BedtimeSchedule.minute(Calendar.getInstance()));}
+    void applyBedtimeLock(){
+        if(!bedtimeActive())return;
+        String window=BedtimeSchedule.window(Calendar.getInstance(),bedtimeMinute("bedtimeStart",1260),bedtimeMinute("bedtimeEnd",420));
+        if(window.isEmpty())return;
+        SharedPreferences prefs=getSharedPreferences("family_control",0);String key="bedtime_lock_"+parent;
+        if(window.equals(prefs.getString(key,"")))return;
+        // Do not interrupt calls, emergency tools or protected settings. If already locked, no additional lock is needed.
+        KeyguardManager kg=getSystemService(KeyguardManager.class);
+        PowerManager pm=getSystemService(PowerManager.class);
+        if((kg!=null&&kg.isKeyguardLocked())||(pm!=null&&!pm.isInteractive())){prefs.edit().putString(key,window).apply();return;}
+        if(!screenAvailable()||!apps.containsKey(foreground))return;
+        // One lock attempt per bedtime window; subsequent attempts to open eligible apps are handled by normal app policy.
+        prefs.edit().putString(key,window).apply();
+        boolean accepted=Build.VERSION.SDK_INT>=28&&performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
+        if(!accepted)performGlobalAction(GLOBAL_ACTION_HOME);
     }
     boolean screenAvailable(){PowerManager pm=getSystemService(PowerManager.class);KeyguardManager kg=getSystemService(KeyguardManager.class);return pm!=null&&pm.isInteractive()&&kg!=null&&!kg.isKeyguardLocked();}
     int category(String pkg){String key=pkg.replace('.','~');return policy==null?FamilyCategories.ENTERTAINMENT:FamilyCategories.category(Boolean.TRUE.equals(policy.child("apps").child(key).child("blocked").getValue(Boolean.class)),Boolean.TRUE.equals(policy.child("alwaysAllow").child(key).getValue(Boolean.class)));}
@@ -166,11 +184,11 @@ public final class FamilyControlService extends AccessibilityService {
     void clearLimitDisplay(){getSharedPreferences("family_limit_display",0).edit().clear().apply();}
     void updateLimitState(){
         if(!localPermitted()||Boolean.FALSE.equals(policy.child("familyEnabled").getValue(Boolean.class))){clearLimitDisplay();limitWasReached=false;return;}
-        boolean reached=dailyReached(),paused=Boolean.TRUE.equals(policy.child("paused").getValue(Boolean.class))&&!extraActive();
-        if(!reached&&!paused){clearLimitDisplay();limitWasReached=false;return;}
-        Set<String> allowed=new HashSet<>();for(String pkg:apps.keySet())if(alwaysAllowed(pkg)&&!Boolean.TRUE.equals(policy.child("apps").child(pkg.replace('.','~')).child("blocked").getValue(Boolean.class)))allowed.add(pkg);
-        Long total=number(policy.child("total"));getSharedPreferences("family_limit_display",0).edit().putString("parent",parent).putBoolean("limited",true).putBoolean("paused",paused&&!reached).putLong("limit",total==null?-1:total).putLong("used",entertainmentMs()/60000L).putLong("updated",System.currentTimeMillis()).putStringSet("allowed",allowed).apply();
-        if(reached&&!limitWasReached&&screenAvailable()&&apps.containsKey(foreground)&&!alwaysAllowed(foreground)){
+        boolean reached=dailyReached(),paused=Boolean.TRUE.equals(policy.child("paused").getValue(Boolean.class))&&!extraActive(),bedtime=bedtimeActive();
+        if(!reached&&!paused&&!bedtime){clearLimitDisplay();limitWasReached=false;return;}
+        Set<String> allowed=new HashSet<>();for(String pkg:apps.keySet())if(!bedtime&&alwaysAllowed(pkg)&&!Boolean.TRUE.equals(policy.child("apps").child(pkg.replace('.','~')).child("blocked").getValue(Boolean.class)))allowed.add(pkg);
+        Long total=number(policy.child("total"));getSharedPreferences("family_limit_display",0).edit().putString("parent",parent).putBoolean("limited",true).putBoolean("paused",paused&&!reached).putBoolean("bedtime",bedtime).putInt("bedtimeEnd",bedtimeMinute("bedtimeEnd",420)).putLong("limit",total==null?-1:total).putLong("used",entertainmentMs()/60000L).putLong("updated",System.currentTimeMillis()).putStringSet("allowed",allowed).apply();
+        if(reached&&!bedtime&&!limitWasReached&&screenAvailable()&&apps.containsKey(foreground)&&!alwaysAllowed(foreground)){
             String day=new java.text.SimpleDateFormat("yyyyMMdd",Locale.US).format(new Date());SharedPreferences p=getSharedPreferences("family_control",0);String key="daily_lock_"+parent;
             if(!day.equals(p.getString(key,""))){p.edit().putString(key,day).apply();if(Build.VERSION.SDK_INT>=28)performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);else performGlobalAction(GLOBAL_ACTION_HOME);}
             limitWasReached=true;
