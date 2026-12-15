@@ -281,19 +281,22 @@ public class MainActivity extends Activity {
     void controlHealthCard(FirebaseUser u){
         String p=childParent;if(!uidOk(p))return;
         SharedPreferences cfg=getSharedPreferences("family_control",0),diag=getSharedPreferences("control_diagnostic",0);
-        boolean consent=p.equals(cfg.getString("parent","")),access=hasAccessibility(),usage=hasUsageAccess();
+        boolean consent=p.equals(cfg.getString("parent","")),access=hasAccessibility(),configured=accessibilityConfigured(),usage=hasUsageAccess();
         NotificationManager nm=getSystemService(NotificationManager.class);
         NotificationChannel channel=nm.getNotificationChannel("family_control");
         boolean notifications=nm.areNotificationsEnabled()&&(channel==null||channel.getImportance()!=NotificationManager.IMPORTANCE_NONE);
-        long age=System.currentTimeMillis()-diag.getLong("heartbeat",0);boolean fresh=age>=0&&age<15000L;
+        long age=System.currentTimeMillis()-diag.getLong("heartbeat",0);boolean fresh=age>=0&&age<15000L&&diag.getBoolean("bound",false)&&diag.getInt("diagnosticVersion",0)==BuildConfig.VERSION_CODE;
         LinearLayout card=panel();cardText(card,"Control connection",19,gold,true);
-        healthLine(card,"Family controls consent",consent);healthLine(card,"Accessibility service",access);healthLine(card,"Usage access",usage);healthLine(card,"Notifications",notifications);healthLine(card,"Service heartbeat",fresh&&consent&&access);healthLine(card,"Firebase connected",fresh&&diag.getBoolean("online",false));healthLine(card,"Policy loaded",fresh&&diag.getBoolean("ready",false)&&diag.getBoolean("linked",false));
-        String state=fresh?diag.getString("state","Checking service"): "Service not reporting";
+        healthLine(card,"Family controls consent",consent);healthLine(card,"Android permission configured",configured);healthLine(card,"Android reports enabled service",access);healthLine(card,"Service bound and reporting",fresh);healthLine(card,"Usage access",usage);healthLine(card,"Notifications",notifications);healthLine(card,"Service heartbeat",fresh&&consent&&access);healthLine(card,"Firebase connected",fresh&&diag.getBoolean("online",false));healthLine(card,"Policy loaded",fresh&&diag.getBoolean("ready",false)&&diag.getBoolean("linked",false));
+        String state=fresh?diag.getString("state","Checking service"):configured?"Permission ON • service not reporting":"Permission not detected • check Android settings";
         cardText(card,state,13,white,true);
         if(fresh&&diag.contains("report"))cardText(card,diag.getString("report",""),12,0xffc8c3b8,false);
+        if(diag.contains("lifecycle"))cardText(card,"Last lifecycle: "+diag.getString("lifecycle","")+" • "+new Date(diag.getLong("lifecycleAt",0)),12,0xffc8c3b8,false);
+        if(diag.contains("lastError"))cardText(card,"Last error: "+diag.getString("lastError","")+" • "+new Date(diag.getLong("lastErrorAt",0)),12,gold,false);
+        if(configured&&!fresh)cardText(card,"Android has enabled the permission but no recent service callback was received. Try a manual service restart in Android Settings. If it recurs, share this diagnostic screen.",13,white,false);
         Button repair=graphicButton("Repair control setup",()->withParentPin(u,()->{setupAuthorized=true;setupDeferred=false;getSharedPreferences("family_setup",0).edit().remove("complete").apply();render();}));card.addView(repair,new LinearLayout.LayoutParams(-1,dp(44)));
         Button refresh=appsAction("Refresh status",false,()->render());card.addView(refresh,new LinearLayout.LayoutParams(-1,dp(42)));
-        if(!access||!fresh){Button open=graphicButton("Open Android Accessibility",()->{try{startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));}catch(Exception e){msg("Open Accessibility in Android Settings.");}});card.addView(open,new LinearLayout.LayoutParams(-1,dp(44)));cardText(card,"Select JAPZ Family Controls and enable Use service. If already enabled but not reporting, review the service in Android settings.",12,white,false);}
+        if(!configured||!access||!fresh){Button open=graphicButton("Open Android Accessibility",()->{try{startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));}catch(Exception e){msg("Open Accessibility in Android Settings.");}});card.addView(open,new LinearLayout.LayoutParams(-1,dp(44)));cardText(card,"Select JAPZ Family Controls and enable Use service. If already enabled but not reporting, review the service in Android settings.",12,white,false);}
         Button battery=appsAction("Battery / app settings",false,()->{try{startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+getPackageName())));}catch(Exception e){msg("Open Android App info manually.");}});card.addView(battery,new LinearLayout.LayoutParams(-1,dp(42)));cardText(card,"On POCO / Xiaomi, review Battery saver and Autostart in Android settings. Only change these with the device user's agreement.",12,0xffc8c3b8,false);
         boolean off=p.equals(cfg.getString("offline_parent",""));Switch offline=new Switch(this);offline.setText("Allow 5-minute offline limits");offline.setTextColor(white);offline.setChecked(off);card.addView(offline);cardText(card,"Only previously loaded limits during a brief connection loss. No offline remote commands. Stop controls anytime.",12,0xffc8c3b8,false);offline.setOnCheckedChangeListener((v,on)->{if(!on){cfg.edit().remove("offline_parent").apply();return;}new AlertDialog.Builder(this).setTitle("Continue agreed limits briefly offline?").setMessage("Keep existing family app restrictions active for up to five minutes after a connection interruption, while the visible service remains running. You can stop at any time.").setNegativeButton("Cancel",(d,j)->offline.setChecked(false)).setOnCancelListener(d->offline.setChecked(false)).setPositiveButton("Agree",(d,j)->{if(p.equals(childParent))cfg.edit().putString("offline_parent",p).apply();}).show();});
         if(!notifications)cardText(card,"Allow the Family Controls notification channel in Android app notification settings.",12,0xffc8c3b8,false);
@@ -819,12 +822,17 @@ public class MainActivity extends Activity {
         }
     }
     boolean hasUsageAccess(){try{return getSystemService(AppOpsManager.class).checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS,android.os.Process.myUid(),getPackageName())==AppOpsManager.MODE_ALLOWED;}catch(Exception e){return false;}}
+    boolean accessibilityConfigured(){
+        try{String enabled=Settings.Secure.getString(getContentResolver(),Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            if(enabled!=null)for(String entry:enabled.split(":")){ComponentName cn=ComponentName.unflattenFromString(entry);if(cn!=null&&getPackageName().equals(cn.getPackageName())&&"com.japz.family360.FamilyControlService".equals(cn.getClassName()))return true;}
+        }catch(Exception ignored){}return false;
+    }
     boolean hasAccessibility(){
-        android.view.accessibility.AccessibilityManager mgr=getSystemService(android.view.accessibility.AccessibilityManager.class);
-        if(mgr==null)return false;
-        for(android.accessibilityservice.AccessibilityServiceInfo info:mgr.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)){
-            android.content.pm.ServiceInfo si=info.getResolveInfo().serviceInfo;if(si!=null&&getPackageName().equals(si.packageName)&&si.name.endsWith(".FamilyControlService"))return true;
-        }return false;
+        try{android.view.accessibility.AccessibilityManager mgr=getSystemService(android.view.accessibility.AccessibilityManager.class);if(mgr==null)return false;
+            for(android.accessibilityservice.AccessibilityServiceInfo info:mgr.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)){
+                android.content.pm.ResolveInfo ri=info.getResolveInfo();android.content.pm.ServiceInfo si=ri==null?null:ri.serviceInfo;if(si!=null&&getPackageName().equals(si.packageName)&&si.name.endsWith(".FamilyControlService"))return true;
+            }
+        }catch(Exception ignored){}return false;
     }
     boolean setupComplete(){
         android.content.SharedPreferences p=getSharedPreferences("family_control",0);

@@ -24,7 +24,7 @@ public final class FamilyControlService extends AccessibilityService {
     private boolean linked=false, ready=false, alive=false, reportPending=false;
     private DataSnapshot policy;
     private long lastReport=0,lastHome=0,lastPolicyAt=0,lastLive=0,sessionStart=0,lastReconnect=0;
-    private String syncError="";
+    private String syncError="",stage="starting";
     private String sessionApp="";private boolean livePending=false,livePublished=false,limitWasReached=false;
     private Integer lastBrightness,lastVolume;
     private final Map<String,String> apps=new HashMap<>();
@@ -35,19 +35,36 @@ public final class FamilyControlService extends AccessibilityService {
     private String lastInventorySignature="";
     private boolean inventoryPending=false;
     private static final String CHANNEL="family_control";
-    private final Runnable tick=new Runnable(){public void run(){if(!alive)return;try{sync();}catch(Exception e){android.util.Log.e("JAPZControls","Control cycle failed",e);syncError="Control cycle failed: "+e.getClass().getSimpleName();diagnostic(syncError);clearLimitDisplay();}handler.postDelayed(this,3000);}};
+    private final Runnable tick=new Runnable(){public void run(){if(!alive)return;try{stage="connection setup";ensureConnectionListener();stage="sync";sync();}catch(Exception e){recordFailure(stage,e);clearLimitDisplay();}finally{if(alive){handler.removeCallbacks(this);handler.postDelayed(this,3000);}}}};
     @Override protected void onServiceConnected(){
         super.onServiceConnected();if(BuildConfig.IS_PARENT){disableSelf();return;}
-        alive=true;handler.removeCallbacks(tick);if(connectionRef!=null&&connectionListener!=null)connectionRef.removeEventListener(connectionListener);NotificationManager nm=getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Visible family controls",NotificationManager.IMPORTANCE_LOW));
-        connectionRef=FirebaseDatabase.getInstance().getReference(".info/connected");connectionListener=new ValueEventListener(){public void onDataChange(DataSnapshot s){boolean next=Boolean.TRUE.equals(s.getValue(Boolean.class));if(online&&!next)disconnectedAt=SystemClock.elapsedRealtime();if(next){disconnectedAt=0;lastHealth=0;}online=next;}public void onCancelled(DatabaseError e){online=false;verifiedOnline=false;disconnectedAt=0;}};connectionRef.addValueEventListener(connectionListener);
+        alive=true;handler.removeCallbacks(tick);
+        lifecycle("Android bound the service",true);diagnostic("Starting control service");
         handler.post(tick);
+    }
+    void ensureConnectionListener(){
+        if(connectionRef!=null&&connectionListener!=null)return;
+        NotificationManager nm=getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL,"Visible family controls",NotificationManager.IMPORTANCE_LOW));
+        DatabaseReference ref=FirebaseDatabase.getInstance().getReference(".info/connected");
+        ValueEventListener listener=new ValueEventListener(){public void onDataChange(DataSnapshot s){if(connectionListener!=this||!alive)return;boolean next=Boolean.TRUE.equals(s.getValue(Boolean.class));if(online&&!next)disconnectedAt=SystemClock.elapsedRealtime();if(next){disconnectedAt=0;lastHealth=0;}online=next;}public void onCancelled(DatabaseError e){if(connectionListener!=this)return;online=false;verifiedOnline=false;disconnectedAt=0;connectionRef=null;connectionListener=null;recordFailure("Firebase connection",new IllegalStateException("Connection listener cancelled"));}};
+        connectionRef=ref;connectionListener=listener;
+        try{ref.addValueEventListener(listener);}catch(Exception e){connectionRef=null;connectionListener=null;throw e;}
+    }
+    void lifecycle(String value,boolean bound){
+        getSharedPreferences("control_diagnostic",0).edit().putString("lifecycle",value).putBoolean("bound",bound).putLong("lifecycleAt",System.currentTimeMillis()).putInt("diagnosticVersion",BuildConfig.VERSION_CODE).apply();
+    }
+    void recordFailure(String stage,Exception e){
+        android.util.Log.e("JAPZControls","Failure in "+stage,e);
+        syncError=stage+": "+e.getClass().getSimpleName();
+        getSharedPreferences("control_diagnostic",0).edit().putString("lastError",syncError).putLong("lastErrorAt",System.currentTimeMillis()).apply();
+        diagnostic(syncError);
     }
     boolean enabled(){
         return alive&&getSystemService(NotificationManager.class).areNotificationsEnabled()&&getSystemService(NotificationManager.class).getNotificationChannel(CHANNEL)!=null&&getSystemService(NotificationManager.class).getNotificationChannel(CHANNEL).getImportance()!=NotificationManager.IMPORTANCE_NONE;
     }
     void sync(){
-        FirebaseUser u=FirebaseAuth.getInstance().getCurrentUser();
+        stage="authentication";FirebaseUser u=FirebaseAuth.getInstance().getCurrentUser();
         String agreed=getSharedPreferences("family_control",0).getString("parent","");
         if(!enabled()||u==null||!u.isAnonymous()||!agreed.matches("[A-Za-z0-9_-]{20,128}")){
             detach();diagnostic(!enabled()?"Notifications disabled or service unavailable":u==null||!u.isAnonymous()?"Child sign-in unavailable":"Family controls not enabled by child");getSystemService(NotificationManager.class).cancel(702);return;
@@ -55,17 +72,18 @@ public final class FamilyControlService extends AccessibilityService {
         if(!u.getUid().equals(child)||!agreed.equals(parent)){
             detach();child=u.getUid();parent=agreed;attach();
         }
-        Notification.Builder n=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_lock_idle_lock).setContentTitle("JAPZ Family Controls").setContentText("Visible family controls are enabled. Tap for settings.").setOngoing(true).setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT));
+        stage="visible notification";Notification.Builder n=new Notification.Builder(this,CHANNEL).setSmallIcon(android.R.drawable.ic_lock_idle_lock).setContentTitle("JAPZ Family Controls").setContentText("Visible family controls are enabled. Tap for settings.").setOngoing(true).setContentIntent(PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT));
         getSystemService(NotificationManager.class).notify(702,n.build());
-        if(!linked||!ready){clearLimitDisplay();diagnostic(!online?"Firebase offline":!syncError.isEmpty()?syncError:!linked?"Waiting for family link":"Waiting for control policy");long retryNow=SystemClock.elapsedRealtime();if(online&&retryNow-lastReconnect>=15000L){lastReconnect=retryNow;String id=child,p=parent;detach();child=id;parent=p;attach();}return;}
+        stage="link and policy";if(!linked||!ready){clearLimitDisplay();diagnostic(!online?"Firebase offline":!syncError.isEmpty()?syncError:!linked?"Waiting for family link":"Waiting for control policy");long retryNow=SystemClock.elapsedRealtime();if(online&&retryNow-lastReconnect>=15000L){lastReconnect=retryNow;String id=child,p=parent;detach();child=id;parent=p;attach();}return;}
         long now=SystemClock.elapsedRealtime();
-        if(now-lastCatalog>10000||apps.isEmpty()){catalog();lastCatalog=now;}
+        stage="app catalog";if(lastCatalog==0||now-lastCatalog>60000){lastCatalog=now;catalog();}
         if(online&&permitted()&&parent.equals(getSharedPreferences("family_control",0).getString("inventory_parent",""))&&(lastInventory==0||now-lastInventory>=60000)){lastInventory=now;sendInventory();}
-        boolean measured=false;try{measured=measure();}catch(Exception e){usage.clear();totalMs=0;android.util.Log.w("JAPZControls","Usage measurement unavailable",e);}
+        stage="usage measurement";boolean measured=false;try{measured=measure();}catch(Exception e){usage.clear();totalMs=0;android.util.Log.w("JAPZControls","Usage measurement unavailable",e);}
         if(online&&linked&&ready)verifiedOnline=true;
         diagnostic(!online?(localPermitted()?"Offline • previously approved limits active temporarily":"Firebase offline • controls paused"):measured?"Connected • controls ready":"Usage access unavailable • app time limits inactive");
-        applyDevice();
-        updateLimitState();applyBedtimeLock();enforce(foreground);
+        stage="device commands";applyDevice();
+        stage="app policy";updateLimitState();applyBedtimeLock();enforce(foreground);
+        stage="cloud reports";
         if(now-lastLive>=5000||lastLive==0){lastLive=now;reportLive(measured);}
         if(now-lastReport>60000||lastReport==0){lastReport=now;report(measured);}
         if(online&&(now-lastHealth>=15000||lastHealth==0))sendHealth(measured);
@@ -222,7 +240,7 @@ public final class FamilyControlService extends AccessibilityService {
         for(String name:new String[]{"lock","home"}){String key=name+"_"+p;long at=prefs.getLong(key,0);if(at>0){h.put(name+"At",at);h.put(name+"Result",prefs.getString(key+"_result","No acknowledgement"));}}
         FirebaseDatabase.getInstance().getReference("controlHealth").child(id).child(p).setValue(h).addOnCompleteListener(t->{healthPending=false;if(!t.isSuccessful())android.util.Log.w("JAPZControls","Heartbeat rejected",t.getException());});
     }
-    void diagnostic(String state){getSharedPreferences("control_diagnostic",0).edit().putString("state",state).putLong("heartbeat",System.currentTimeMillis()).putBoolean("online",online).putBoolean("linked",linked).putBoolean("ready",ready).apply();}
+    void diagnostic(String state){getSharedPreferences("control_diagnostic",0).edit().putString("state",state).putInt("diagnosticVersion",BuildConfig.VERSION_CODE).putBoolean("bound",alive).putLong("heartbeat",System.currentTimeMillis()).putBoolean("online",online).putBoolean("linked",linked).putBoolean("ready",ready).apply();}
     void report(boolean measured){
         if(reportPending||!permitted())return;reportPending=true;Map<String,Object> root=new HashMap<>(),items=new HashMap<>();
         for(String pkg:apps.keySet()){Map<String,Object> app=new HashMap<>();app.put("name",apps.get(pkg));app.put("minutes",Math.min(1440L,usage.getOrDefault(pkg,0L)/60000L));items.put(pkg.replace('.','~'),app);}
@@ -231,7 +249,22 @@ public final class FamilyControlService extends AccessibilityService {
         if(measured){Map<String,Object> m=new HashMap<>();m.put("minutes",Math.min(1440L,totalMs/60000L));m.put("updatedAt",ServerValue.TIMESTAMP);changes.put("status/"+child,m);}
         FirebaseDatabase.getInstance().getReference().updateChildren(changes).addOnCompleteListener(t->{reportPending=false;getSharedPreferences("control_diagnostic",0).edit().putString("report",t.isSuccessful()?"Cloud report accepted":"Cloud report rejected — check published Firebase rules").putLong("reportAt",System.currentTimeMillis()).apply();if(!t.isSuccessful())android.util.Log.w("JAPZControls","Control report failed",t.getException());});
     }
-    @Override public void onAccessibilityEvent(AccessibilityEvent event){if(event==null||event.getPackageName()==null)return;if(event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){String next=event.getPackageName().toString();if(!next.equals(foreground)){foreground=next;sessionApp="";sessionStart=0;}if(!apps.containsKey(next)&&SystemClock.elapsedRealtime()-lastCatalog>3000L){try{catalog();lastCatalog=SystemClock.elapsedRealtime();}catch(Exception e){android.util.Log.w("JAPZControls","Catalog refresh failed",e);}}enforce(foreground);}}
-    @Override public void onInterrupt(){foreground="";sessionApp="";sessionStart=0;diagnostic("Accessibility interrupted • waiting for service");}
-    @Override public void onDestroy(){alive=false;getSharedPreferences("control_diagnostic",0).edit().clear().apply();handler.removeCallbacksAndMessages(null);if(connectionRef!=null&&connectionListener!=null)connectionRef.removeEventListener(connectionListener);detach();getSystemService(NotificationManager.class).cancel(702);super.onDestroy();}
+    @Override public void onAccessibilityEvent(AccessibilityEvent event){
+        if(!alive||event==null||event.getPackageName()==null)return;
+        try{if(event.getEventType()==AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED){String next=event.getPackageName().toString();if(!next.equals(foreground)){foreground=next;sessionApp="";sessionStart=0;}enforce(foreground);}}
+        catch(Exception e){recordFailure("Accessibility event",e);}
+    }
+    @Override public void onInterrupt(){foreground="";sessionApp="";sessionStart=0;lifecycle("Android interrupted accessibility feedback",alive);diagnostic("Accessibility interrupted");}
+    void stopBinding(String reason){
+        alive=false;handler.removeCallbacksAndMessages(null);
+        lifecycle(reason,false);diagnostic("Service not bound");
+        try{if(connectionRef!=null&&connectionListener!=null)connectionRef.removeEventListener(connectionListener);}catch(Exception e){recordFailure("Connection cleanup",e);}
+        connectionRef=null;connectionListener=null;online=false;verifiedOnline=false;disconnectedAt=0;
+        try{detach();}catch(Exception e){recordFailure("Policy cleanup",e);}
+        try{getSystemService(NotificationManager.class).cancel(702);}catch(Exception e){recordFailure("Notification cleanup",e);}
+        getSharedPreferences("control_diagnostic",0).edit().putBoolean("bound",false).putBoolean("online",false).putBoolean("ready",false).putBoolean("linked",false).apply();
+    }
+    @Override public boolean onUnbind(Intent intent){stopBinding("Android unbound the service");return super.onUnbind(intent);}
+    @Override public void onDestroy(){stopBinding("Service destroyed by Android");super.onDestroy();}
+
 }
